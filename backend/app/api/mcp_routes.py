@@ -13,23 +13,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.security import safe_resolve_under
-from app.db.models import DatasetRelease, RawSample
+from app.db.models import AuditLog, DatasetRelease, RawSample
 from app.db.session import get_db
 from app.mcp.handler import handle_mcp_jsonrpc
+from app.mcp.tools import MCP_SCOPE_BY_ID, MCP_SCOPES, TOOL_DEFS
 from app.services.auth_service import (
     create_access_request,
     create_mcp_token,
     get_current_user,
+    get_mcp_policy,
     get_mcp_user,
     list_access_requests,
     list_mcp_tokens,
     record_audit,
     resolve_user_access,
     revoke_mcp_token,
+    rotate_mcp_token,
+    update_mcp_token,
     verify_download_sig,
 )
 from app.services.bundles_service import BundlesService
-from app.services.dataset_service import resolve_dataset_file
+from app.services.dataset_service import list_datasets, resolve_dataset_file
 
 router = APIRouter(tags=["mcp"])
 
@@ -37,6 +41,16 @@ router = APIRouter(tags=["mcp"])
 class CreateTokenBody(BaseModel):
     label: str = "Coding Agent"
     allow_annotate: bool = False
+    scopes: list[str] | None = None
+    expires_in_days: int | None = None
+    allowed_datasets: list[str] | None = None
+
+
+class UpdateTokenBody(BaseModel):
+    label: str | None = None
+    scopes: list[str] | None = None
+    allowed_datasets: list[str] | None = None
+    is_disabled: bool | None = None
 
 
 class AccessRequestBody(BaseModel):
@@ -152,6 +166,45 @@ async def mcp_signed_download(
     raise HTTPException(status_code=400, detail="unknown_download_kind")
 
 
+@router.get("/api/mcp/meta")
+async def api_mcp_meta(
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rank = int(user["tier_rank"])
+    policy = await get_mcp_policy(db)
+    datasets = (
+        [{"id": d["id"], "name": d["name"], "task_type": d["task_type"]} for d in await list_datasets(db)]
+        if rank >= 3
+        else []
+    )
+    return {
+        "ok": True,
+        "tier": user["tier"],
+        "tier_rank": rank,
+        "tier_code": user["tier_code"],
+        "tier_label": user["tier_label"],
+        "policy": policy,
+        "scopes": [{**s, "allowed": rank >= int(s["min_rank"])} for s in MCP_SCOPES],
+        "tools": [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "min_rank": int(t.get("min_rank", 1)),
+                "max_rank": t.get("max_rank"),
+                "required_scope": t["required_scope"],
+                "is_write": bool(MCP_SCOPE_BY_ID.get(t["required_scope"], {}).get("is_write", False)),
+                "unlocked_by_tier": (
+                    rank >= int(t.get("min_rank", 1))
+                    and (t.get("max_rank") is None or rank <= int(t["max_rank"]))
+                ),
+            }
+            for t in TOOL_DEFS
+        ],
+        "datasets": datasets,
+    }
+
+
 @router.get("/api/mcp/tokens")
 async def api_list_my_tokens(
     user: dict[str, Any] = Depends(get_current_user),
@@ -173,9 +226,57 @@ async def api_create_my_token(
         tier=user["tier"],
         label=body.label,
         allow_annotate=body.allow_annotate,
+        scopes=body.scopes,
+        expires_in_days=body.expires_in_days,
+        allowed_datasets=body.allowed_datasets,
     )
     if not ok:
         return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    return JSONResponse(status_code=201, content={"ok": True, "token": rec})
+
+
+@router.patch("/api/mcp/tokens/{token_id}")
+async def api_update_my_token(
+    token_id: str,
+    body: UpdateTokenBody,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    ok, err, rec = await update_mcp_token(
+        db,
+        settings,
+        token_id=token_id,
+        actor=user["login"],
+        is_owner=bool(user["is_admin"]),
+        label=body.label,
+        scopes=body.scopes,
+        allowed_datasets=body.allowed_datasets,
+        is_disabled=body.is_disabled,
+    )
+    if not ok:
+        code = 403 if err == "forbidden" else 404 if err == "token_not_found" else 400
+        return JSONResponse(status_code=code, content={"ok": False, "error": err})
+    return JSONResponse(status_code=200, content={"ok": True, "token": rec})
+
+
+@router.post("/api/mcp/tokens/{token_id}/rotate")
+async def api_rotate_my_token(
+    token_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    ok, err, rec = await rotate_mcp_token(
+        db,
+        settings,
+        token_id=token_id,
+        actor=user["login"],
+        is_owner=bool(user["is_admin"]),
+    )
+    if not ok:
+        code = 403 if err == "forbidden" else 404 if err == "token_not_found" else 400
+        return JSONResponse(status_code=code, content={"ok": False, "error": err})
     return JSONResponse(status_code=201, content={"ok": True, "token": rec})
 
 
@@ -195,6 +296,45 @@ async def api_revoke_my_token(
         code = 403 if err == "forbidden" else 404
         return JSONResponse(status_code=code, content={"ok": False, "error": err})
     return JSONResponse(status_code=200, content={"ok": True})
+
+
+@router.get("/api/mcp/calls")
+async def api_my_mcp_calls(
+    token_id: str = Query(""),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.category == "mcp",
+                AuditLog.action == "tool_call",
+                AuditLog.actor == user["login"],
+            )
+            .order_by(desc(AuditLog.id))
+            .limit(limit * 3 if token_id else limit)
+        )
+    ).scalars().all()
+    tid_filter = token_id.strip()
+    out = []
+    for r in rows:
+        det = r.detail or {}
+        rtid = str(det.get("token_id") or "")
+        if tid_filter and rtid != tid_filter:
+            continue
+        out.append({
+            "id": r.id,
+            "ts": int(r.ts.timestamp()),
+            "actor": r.actor,
+            "target": r.target,
+            "token_id": rtid,
+            "detail": det,
+        })
+        if len(out) >= limit:
+            break
+    return {"ok": True, "calls": out}
 
 
 @router.get("/api/access-requests")

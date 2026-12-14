@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -18,6 +18,7 @@ from app.db.session import get_db
 from app.services.auth_service import require_permission
 from app.services.dataset_service import (
     batch_triage_samples,
+    export_samples_archive,
     find_sample_duplicates,
     promote_samples_to_dataset,
     query_samples,
@@ -79,6 +80,39 @@ async def api_samples_duplicates(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await find_sample_duplicates(db, max_hamming=max_hamming, limit=limit)
+
+
+@router.get("/export")
+async def api_samples_export(
+    format: str = Query("zip"),
+    triage_status: str = Query(""),
+    scene: str = Query(""),
+    lighting: str = Query(""),
+    tokens: str = Query(""),
+    user: dict[str, Any] = Depends(require_permission("samples")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    tok_list = [t.strip() for t in tokens.split(",") if t.strip()] if tokens else None
+    code, data_or_err, fname = await export_samples_archive(
+        db,
+        settings,
+        fmt="csv" if format == "csv" else "zip",
+        triage_status=triage_status,
+        scene=scene,
+        lighting=lighting,
+        tokens=tok_list,
+        actor=user["login"],
+        actor_tier=user["tier"],
+    )
+    if code != 200 or not isinstance(data_or_err, (bytes, bytearray)):
+        return JSONResponse(status_code=code, content=data_or_err)
+    media = "text/csv; charset=utf-8" if fname.endswith(".csv") else "application/zip"
+    return Response(
+        content=bytes(data_or_err),
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.get("/image")

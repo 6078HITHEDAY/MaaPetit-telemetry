@@ -11,10 +11,12 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import Dataset, DatasetItem, DatasetRelease
-from app.mcp.tools import TOOL_BY_NAME, TOOL_DEFS
+from app.db.base import utcnow
+from app.db.models import Dataset, DatasetItem, DatasetRelease, McpToken
+from app.mcp.tools import MCP_SCOPE_BY_ID, TOOL_BY_NAME, TOOL_DEFS, expand_effective_scopes
 from app.services.auth_service import (
     create_access_request,
+    get_mcp_policy,
     issue_download_sig,
     list_access_requests,
     record_audit,
@@ -219,10 +221,13 @@ async def _execute_tool(
     name: str,
     args: dict[str, Any],
     http_client: httpx.AsyncClient | None = None,
+    eff_scopes: set[str] | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> tuple[bool, Any]:
     rank = int(user["tier_rank"])
     login = str(user["login"])
     origin = settings.normalized_origin
+    allowed_datasets = {str(d).strip() for d in (user.get("allowed_datasets") or []) if str(d).strip()}
 
     if name == "platform_whoami":
         my_reqs = (await list_access_requests(db, login=login))[:5]
@@ -232,7 +237,10 @@ async def _execute_tool(
             "tier_code": user["tier_code"],
             "tier_label": user["tier_label"],
             "tier_rank": rank,
-            "token_scopes": user.get("token_scopes") or ["read"],
+            "token_id": str(user.get("token_id") or ""),
+            "token_scopes": sorted(eff_scopes or expand_effective_scopes(user.get("token_scopes") or [], rank)),
+            "allowed_datasets": sorted(allowed_datasets),
+            "global_write_enabled": bool((policy or {}).get("global_write_enabled", True)),
             "permissions": user["permissions"],
             "recent_access_requests": my_reqs,
         }
@@ -255,7 +263,11 @@ async def _execute_tool(
 
     if name == "dataset_overview":
         ds_id = str(args.get("dataset_id") or "").strip()
+        if allowed_datasets and ds_id and ds_id not in allowed_datasets:
+            return False, {"error": "dataset_not_allowed", "dataset_id": ds_id}
         ds_list = await list_datasets(db)
+        if allowed_datasets:
+            ds_list = [d for d in ds_list if d["id"] in allowed_datasets]
         if ds_id:
             ds_list = [d for d in ds_list if d["id"] == ds_id]
             if not ds_list:
@@ -265,6 +277,8 @@ async def _execute_tool(
         )
         if ds_id:
             stmt = stmt.where(DatasetItem.dataset_id == ds_id)
+        elif allowed_datasets:
+            stmt = stmt.where(DatasetItem.dataset_id.in_(allowed_datasets))
         rows = (await db.execute(stmt)).all()
         split_status: dict[str, dict[str, dict[str, int]]] = {}
         for d_id, sp, st, cnt in rows:
@@ -276,6 +290,8 @@ async def _execute_tool(
 
     if name == "dataset_export_url":
         ds_id = str(args.get("dataset_id") or "").strip()
+        if allowed_datasets and ds_id not in allowed_datasets:
+            return False, {"error": "dataset_not_allowed", "dataset_id": ds_id}
         vtag = str(args.get("version_tag") or "").strip()
         stmt = select(DatasetRelease).where(DatasetRelease.dataset_id == ds_id, DatasetRelease.status == "ready")
         if vtag:
@@ -340,10 +356,13 @@ async def _execute_tool(
         return ok_cnt > 0, {"ok": ok_cnt > 0, "updated": ok_cnt, "results": results}
 
     if name == "dataset_promote_samples":
+        ds_id = str(args.get("dataset_id") or "").strip()
+        if allowed_datasets and ds_id not in allowed_datasets:
+            return False, {"error": "dataset_not_allowed", "dataset_id": ds_id}
         code, payload = await promote_samples_to_dataset(
             db,
             settings,
-            dataset_id=str(args.get("dataset_id") or "").strip(),
+            dataset_id=ds_id,
             sample_tokens=list(args.get("sample_tokens") or []),
             split=str(args.get("split") or "train").strip(),
             actor=login,
@@ -353,6 +372,8 @@ async def _execute_tool(
 
     if name == "labeling_next_batch":
         ds_id = str(args.get("dataset_id") or "").strip()
+        if allowed_datasets and ds_id not in allowed_datasets:
+            return False, {"error": "dataset_not_allowed", "dataset_id": ds_id}
         st = str(args.get("status") if "status" in args else "pending")
         mcp_sid = f"mcp:{user.get('token_id') or login}"
         code, payload = await query_dataset_items(
@@ -384,29 +405,46 @@ async def _execute_tool(
         item_ids = list(args.get("item_ids") or [])
         if action not in ("claim", "release") or not item_ids:
             return False, {"error": "invalid_lock_request"}
+        ds_by_item: dict[int, str] = {}
+        if allowed_datasets:
+            rows = (
+                await db.execute(select(DatasetItem.id, DatasetItem.dataset_id).where(DatasetItem.id.in_([int(i) for i in item_ids[:30]])))
+            ).all()
+            ds_by_item = {int(rid): str(did) for rid, did in rows}
         mcp_sid = f"mcp:{user.get('token_id') or login}"
         results: list[dict[str, Any]] = []
         ok_cnt = 0
         for iid in item_ids[:30]:
+            iid_int = int(iid)
+            if allowed_datasets and ds_by_item.get(iid_int) not in allowed_datasets:
+                results.append({"item_id": iid_int, "ok": False, "error": "dataset_not_allowed"})
+                continue
             if action == "claim":
                 code, payload = await claim_dataset_item(
-                    db, settings, item_id=int(iid), actor=login, session_id=mcp_sid
+                    db, settings, item_id=iid_int, actor=login, session_id=mcp_sid
                 )
             else:
                 code, payload = await release_dataset_item(
-                    db, item_id=int(iid), actor=login, session_id=mcp_sid, force=False
+                    db, item_id=iid_int, actor=login, session_id=mcp_sid, force=False
                 )
             if code == 200:
                 ok_cnt += 1
-                results.append({"item_id": int(iid), "ok": True, "item": payload["item"]})
+                results.append({"item_id": iid_int, "ok": True, "item": payload["item"]})
             else:
-                results.append({"item_id": int(iid), "ok": False, "error": payload.get("error")})
+                results.append({"item_id": iid_int, "ok": False, "error": payload.get("error")})
         return ok_cnt > 0, {"ok": ok_cnt > 0, "action": action, "succeeded": ok_cnt, "results": results}
 
     if name == "labeling_submit":
         subs = args.get("submissions")
         if not isinstance(subs, list) or not subs:
             return False, {"error": "submissions_required"}
+        ds_by_item: dict[int, str] = {}
+        if allowed_datasets:
+            ids = [int(e.get("item_id") or 0) for e in subs[:30] if isinstance(e, dict)]
+            rows = (
+                await db.execute(select(DatasetItem.id, DatasetItem.dataset_id).where(DatasetItem.id.in_(ids)))
+            ).all()
+            ds_by_item = {int(rid): str(did) for rid, did in rows}
         mcp_sid = f"mcp:{user.get('token_id') or login}"
         results: list[dict[str, Any]] = []
         ok_cnt = 0
@@ -414,6 +452,9 @@ async def _execute_tool(
             if not isinstance(entry, dict):
                 continue
             iid = int(entry.get("item_id") or 0)
+            if allowed_datasets and ds_by_item.get(iid) not in allowed_datasets:
+                results.append({"item_id": iid, "ok": False, "error": "dataset_not_allowed"})
+                continue
             base_ver = entry.get("base_version")
             code, payload = await submit_annotation(
                 db,
@@ -466,7 +507,8 @@ async def handle_mcp_jsonrpc(
         return 202, None
 
     rank = int(user["tier_rank"])
-    scopes = set(user.get("token_scopes") or ["read"])
+    eff_scopes = expand_effective_scopes(user.get("token_scopes") or [], rank)
+    policy = await get_mcp_policy(db)
 
     if method == "initialize":
         return 200, _rpc_result(
@@ -477,9 +519,9 @@ async def handle_mcp_jsonrpc(
                 "serverInfo": SERVER_INFO,
                 "instructions": (
                     f"Authenticated as @{user['login']} ({user['tier_code']} · {user['tier_label']}), "
-                    f"token scopes={sorted(scopes)}. "
+                    f"token scopes={sorted(eff_scopes)}, global_write_enabled={policy['global_write_enabled']}. "
                     "Native v3 MCP surface: use `telemetry_query` & `diagnostics_inspect` for telemetry/diagnostics, "
-                    "and `curation_*` / `dataset_*` / `labeling_*` (L3+ with 'annotate' scope) for AI-assisted dataset cleaning & labeling. "
+                    "and `curation_*` / `dataset_*` / `labeling_*` (L3+ with write scopes) for AI-assisted dataset cleaning & labeling. "
                     "All AI-submitted annotations enter 'in_review' or 'ai_draft' for human verification."
                 ),
             },
@@ -496,8 +538,10 @@ async def handle_mcp_jsonrpc(
             max_r = t.get("max_rank")
             if max_r is not None and rank > int(max_r):
                 continue
-            req_scope = str(t.get("required_scope") or "read")
-            if req_scope not in scopes:
+            req_scope = str(t.get("required_scope") or "telemetry:read")
+            if req_scope not in eff_scopes:
+                continue
+            if MCP_SCOPE_BY_ID.get(req_scope, {}).get("is_write") and not policy["global_write_enabled"]:
                 continue
             tools.append({
                 "name": t["name"],
@@ -525,15 +569,26 @@ async def handle_mcp_jsonrpc(
                     is_error=True,
                 ),
             )
-        req_scope = str(tdef.get("required_scope") or "read")
-        if req_scope not in scopes:
+        req_scope = str(tdef.get("required_scope") or "telemetry:read")
+        if req_scope not in eff_scopes:
             return 200, _rpc_result(
                 req_id,
                 _tool_text(
                     {
                         "error": "insufficient_token_scope",
                         "required_scope": req_scope,
-                        "token_scopes": sorted(scopes),
+                        "token_scopes": sorted(eff_scopes),
+                    },
+                    is_error=True,
+                ),
+            )
+        if MCP_SCOPE_BY_ID.get(req_scope, {}).get("is_write") and not policy["global_write_enabled"]:
+            return 200, _rpc_result(
+                req_id,
+                _tool_text(
+                    {
+                        "error": "global_mcp_write_disabled",
+                        "message": "Owner has temporarily paused all AI write tools (curation & labeling).",
                     },
                     is_error=True,
                 ),
@@ -548,10 +603,20 @@ async def handle_mcp_jsonrpc(
                 name=name,
                 args=args,
                 http_client=http_client,
+                eff_scopes=eff_scopes,
+                policy=policy,
             )
         except Exception as exc:
             ok, payload = False, {"error": f"{type(exc).__name__}: {str(exc)[:180]}"}
         dur_ms = int((time.monotonic() - t0) * 1000)
+
+        tok_id = str(user.get("token_id") or "")
+        if tok_id:
+            tok_row = await db.get(McpToken, tok_id)
+            if tok_row is not None:
+                tok_row.call_count = int(tok_row.call_count or 0) + 1
+                tok_row.last_tool = name[:64]
+                tok_row.last_used_at = utcnow()
 
         await record_audit(
             db,
@@ -563,6 +628,7 @@ async def handle_mcp_jsonrpc(
             detail={
                 "ok": ok,
                 "duration_ms": dur_ms,
+                "token_id": tok_id,
                 "args_keys": sorted(args.keys()),
             },
             commit=True,

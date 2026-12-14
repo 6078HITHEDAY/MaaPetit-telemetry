@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import timedelta
 import io
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,9 @@ from app.db.models import (
     TelemetryIngestCheckpoint,
 )
 from app.db.session import get_db
+from app.mcp.tools import MCP_SCOPES
 from app.services.auth_service import (
+    get_mcp_policy,
     get_roster_snapshot,
     list_access_requests,
     list_mcp_tokens,
@@ -34,9 +37,13 @@ from app.services.auth_service import (
     require_permission,
     review_access_request,
     revoke_mcp_token,
+    revoke_user_mcp_tokens,
+    update_mcp_policy,
+    update_mcp_token,
 )
 from app.services.dataset_service import (
     import_legacy_datasets,
+    list_datasets,
     purge_quarantined_sample,
     release_dataset_item,
     sync_samples_dir,
@@ -59,10 +66,18 @@ class AccessMutateBody(BaseModel):
 
 
 class McpAdminBody(BaseModel):
-    action: str  # revoke_token | approve_request | reject_request
+    action: str  # revoke_token | update_token | revoke_user_tokens | update_policy | approve_request | reject_request
     token_id: str = ""
     request_id: str = ""
+    login: str = ""
+    label: str | None = None
+    scopes: list[str] | None = None
+    allowed_datasets: list[str] | None = None
+    is_disabled: bool | None = None
     note: str = ""
+    global_write_enabled: bool | None = None
+    max_active_tokens_per_user: int | None = None
+    max_token_ttl_days: int | None = None
 
 
 class SyncTriggerBody(BaseModel):
@@ -146,6 +161,8 @@ async def admin_get_mcp(
 ) -> dict[str, Any]:
     tokens = await list_mcp_tokens(db, include_revoked=True)
     reqs = await list_access_requests(db)
+    policy = await get_mcp_policy(db)
+    datasets = [{"id": d["id"], "name": d["name"], "task_type": d["task_type"]} for d in await list_datasets(db)]
     calls = (
         await db.execute(
             select(AuditLog)
@@ -154,8 +171,29 @@ async def admin_get_mcp(
             .limit(60)
         )
     ).scalars().all()
+    since_24h = utcnow() - timedelta(hours=24)
+    calls_24h_rows = (
+        await db.execute(
+            select(AuditLog).where(
+                AuditLog.category == "mcp",
+                AuditLog.action == "tool_call",
+                AuditLog.ts >= since_24h,
+            )
+        )
+    ).scalars().all()
     return {
         "ok": True,
+        "stats": {
+            "active_tokens": sum(1 for t in tokens if t["status"] == "active"),
+            "disabled_tokens": sum(1 for t in tokens if t["status"] == "disabled"),
+            "expired_tokens": sum(1 for t in tokens if t["status"] == "expired"),
+            "pending_requests": sum(1 for r in reqs if r["status"] == "pending"),
+            "calls_24h": len(calls_24h_rows),
+            "failed_calls_24h": sum(1 for c in calls_24h_rows if not (c.detail or {}).get("ok", True)),
+        },
+        "policy": policy,
+        "scopes": MCP_SCOPES,
+        "datasets": datasets,
         "tokens": tokens,
         "access_requests": reqs,
         "recent_calls": [
@@ -183,6 +221,32 @@ async def admin_mutate_mcp(
         ok, err = await revoke_mcp_token(db, token_id=body.token_id, actor=user["login"], is_owner=True)
         if not ok:
             return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    elif body.action == "update_token":
+        ok, err, _ = await update_mcp_token(
+            db,
+            settings,
+            token_id=body.token_id,
+            actor=user["login"],
+            is_owner=True,
+            label=body.label,
+            scopes=body.scopes,
+            allowed_datasets=body.allowed_datasets,
+            is_disabled=body.is_disabled,
+        )
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    elif body.action == "revoke_user_tokens":
+        ok, _ = await revoke_user_mcp_tokens(db, target_login=body.login, actor=user["login"])
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_login"})
+    elif body.action == "update_policy":
+        await update_mcp_policy(
+            db,
+            actor=user["login"],
+            global_write_enabled=body.global_write_enabled,
+            max_active_tokens_per_user=body.max_active_tokens_per_user,
+            max_token_ttl_days=body.max_token_ttl_days,
+        )
     elif body.action in ("approve_request", "reject_request"):
         decision = "approved" if body.action == "approve_request" else "rejected"
         ok, err, _ = await review_access_request(
@@ -499,17 +563,21 @@ async def admin_force_unlock(
 async def admin_audit_logs(
     category: str = Query(""),
     actor: str = Query(""),
+    status: str = Query(""),
     limit: int = Query(100, ge=1, le=500),
     format: str = Query("json"),
     user: dict[str, Any] = Depends(require_permission("admin")),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    stmt = select(AuditLog).order_by(desc(AuditLog.id)).limit(limit)
+    stmt = select(AuditLog).order_by(desc(AuditLog.id)).limit(limit * 2 if status else limit)
     if category:
         stmt = stmt.where(AuditLog.category == category.strip())
     if actor:
-        stmt = stmt.where(AuditLog.actor == actor.strip().lower())
+        stmt = stmt.where(AuditLog.actor == actor.strip().lstrip("@").lower())
     rows = (await db.execute(stmt)).scalars().all()
+    if status in ("ok", "error"):
+        want_ok = status == "ok"
+        rows = [r for r in rows if bool((r.detail or {}).get("ok", True)) is want_ok][:limit]
 
     if format == "csv":
         buf = io.StringIO()

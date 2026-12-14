@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from collections import Counter
+import csv
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 from pathlib import Path
+import random
 import re
 import shutil
 from typing import Any
 import yaml
 import zipfile
 
-from sqlalchemy import case, desc, func, or_, select
+from sqlalchemy import case, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -521,7 +524,16 @@ async def promote_samples_to_dataset(
 # ------------------------------------------------------------------ #
 # Datasets & Annotations
 # ------------------------------------------------------------------ #
-def _dataset_dict(ds: Dataset, counts: dict[str, int] | None = None, latest_release: DatasetRelease | None = None) -> dict[str, Any]:
+VALID_SPLITS: tuple[str, ...] = ("train", "val", "test", "val_corners")
+VALID_EXPORT_FORMATS: tuple[str, ...] = ("standard", "yolo_txt", "coco_json", "labels_only")
+
+
+def _dataset_dict(
+    ds: Dataset,
+    counts: dict[str, int] | None = None,
+    latest_release: DatasetRelease | None = None,
+    split_counts: dict[str, int] | None = None,
+) -> dict[str, Any]:
     return {
         "id": ds.id,
         "name": ds.name,
@@ -534,10 +546,12 @@ def _dataset_dict(ds: Dataset, counts: dict[str, int] | None = None, latest_rele
         "created_at": int(ds.created_at.timestamp()),
         "updated_at": int(ds.updated_at.timestamp()),
         "status_counts": counts or {},
+        "split_counts": split_counts or {},
         "total_items": sum((counts or {}).values()),
         "zip_filename": latest_release.zip_filename if latest_release else "",
         "zip_size_bytes": latest_release.zip_size_bytes if latest_release else 0,
         "zip_sha256": latest_release.zip_sha256 if latest_release else "",
+        "latest_release_id": latest_release.id if latest_release else None,
     }
 
 
@@ -694,6 +708,14 @@ async def list_datasets(db: AsyncSession) -> list[dict[str, Any]]:
             )
         ).all()
         counts = {st: int(cnt) for st, cnt in rows}
+        sp_rows = (
+            await db.execute(
+                select(DatasetItem.split, func.count(DatasetItem.id))
+                .where(DatasetItem.dataset_id == ds.id)
+                .group_by(DatasetItem.split)
+            )
+        ).all()
+        split_counts = {sp: int(cnt) for sp, cnt in sp_rows}
         rel = (
             await db.execute(
                 select(DatasetRelease)
@@ -702,7 +724,7 @@ async def list_datasets(db: AsyncSession) -> list[dict[str, Any]]:
                 .limit(1)
             )
         ).scalar_one_or_none()
-        out.append(_dataset_dict(ds, counts, rel))
+        out.append(_dataset_dict(ds, counts, rel, split_counts=split_counts))
     return out
 
 
@@ -764,6 +786,8 @@ async def query_dataset_items(
 
     stmt = select(DatasetItem).where(DatasetItem.dataset_id == ds.id).order_by(DatasetItem.id.asc())
     all_items = (await db.execute(stmt)).scalars().all()
+    all_status_counts = dict(Counter(i.status for i in all_items))
+    all_split_counts = dict(Counter(i.split for i in all_items))
     filtered = all_items
     if split and split != "all":
         filtered = [i for i in filtered if i.split == split]
@@ -774,11 +798,11 @@ async def query_dataset_items(
         filtered = [i for i in filtered if ql in i.filename.lower()]
 
     offset = max(0, int(offset))
-    limit = max(1, min(60, int(limit)))
+    limit = max(1, min(120, int(limit)))
     page = [await _serialize_item(db, it) for it in filtered[offset : offset + limit]]
     return 200, {
         "ok": True,
-        "dataset": _dataset_dict(ds),
+        "dataset": _dataset_dict(ds, all_status_counts, split_counts=all_split_counts),
         "total_all": len(all_items),
         "total_matched": len(filtered),
         "offset": offset,
@@ -1275,12 +1299,371 @@ async def rollback_annotation(
     return 200, {"ok": True, "version": next_ver, "item": await _serialize_item(db, item)}
 
 
+def _format_yolo_seg_txt(polygons: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for p in polygons:
+        if not isinstance(p, dict):
+            continue
+        cls = int(p.get("cls", 0))
+        pts = p.get("points") or []
+        if len(pts) < 3:
+            continue
+        coords = " ".join(f"{float(x):.6f} {float(y):.6f}" for x, y in pts)
+        lines.append(f"{cls} {coords}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def _release_dict(rel_row: DatasetRelease, ds: Dataset | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": rel_row.id,
+        "dataset_id": rel_row.dataset_id,
+        "version_tag": rel_row.version_tag,
+        "item_count": rel_row.item_count,
+        "split_counts": rel_row.split_counts,
+        "zip_filename": rel_row.zip_filename,
+        "zip_sha256": rel_row.zip_sha256,
+        "zip_size_bytes": rel_row.zip_size_bytes,
+        "status": rel_row.status,
+        "created_by": rel_row.created_by,
+        "created_at": int(rel_row.created_at.timestamp()),
+    }
+    if ds is not None:
+        out["dataset_name"] = ds.name
+        out["task_type"] = ds.task_type
+    return out
+
+
+async def batch_update_dataset_items(
+    db: AsyncSession,
+    *,
+    dataset_id: str,
+    item_ids: list[int],
+    action: str,
+    split: str = "",
+    note: str = "",
+    actor: str,
+    actor_tier: str,
+    force: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    ds = await db.get(Dataset, dataset_id.strip())
+    if ds is None:
+        return 404, {"ok": False, "error": "dataset_not_found"}
+    if action not in ("set_split", "approve", "reject", "reset_pending", "delete"):
+        return 400, {"ok": False, "error": "invalid_batch_action"}
+    if action == "set_split" and split not in VALID_SPLITS:
+        return 400, {"ok": False, "error": "invalid_split"}
+
+    clean_ids = sorted({int(i) for i in item_ids if int(i) > 0})[:200]
+    if not clean_ids:
+        return 400, {"ok": False, "error": "item_ids_required"}
+
+    rows = (
+        await db.execute(
+            select(DatasetItem).where(DatasetItem.dataset_id == ds.id, DatasetItem.id.in_(clean_ids))
+        )
+    ).scalars().all()
+    if not rows:
+        return 404, {"ok": False, "error": "no_matching_items"}
+
+    now = utcnow()
+    updated = 0
+    skipped = 0
+    for it in rows:
+        conflict, _ = _check_lock_conflict(it, now, actor, "")
+        if conflict and not force:
+            skipped += 1
+            continue
+
+        if action == "set_split":
+            it.split = split
+            updated += 1
+        elif action == "approve":
+            if it.current_annotation_id is None:
+                skipped += 1
+                continue
+            it.status = "approved"
+            it.reviewed_by = actor.lower()
+            it.reviewed_at = now
+            it.lock_owner = ""
+            it.lock_session_id = ""
+            it.lock_expires_at = None
+            updated += 1
+        elif action == "reject":
+            it.status = "rejected"
+            it.review_note = str(note or "").strip()[:500]
+            it.reviewed_by = actor.lower()
+            it.reviewed_at = now
+            it.lock_owner = ""
+            it.lock_session_id = ""
+            it.lock_expires_at = None
+            updated += 1
+        elif action == "reset_pending":
+            it.status = "pending"
+            it.lock_owner = ""
+            it.lock_session_id = ""
+            it.lock_expires_at = None
+            updated += 1
+        elif action == "delete":
+            it.current_annotation_id = None
+            await db.flush()
+            await db.execute(delete(Annotation).where(Annotation.item_id == it.id))
+            await db.delete(it)
+            updated += 1
+
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier=actor_tier,
+        category="dataset",
+        action=f"batch_{action}",
+        target=ds.id,
+        detail={"requested": len(clean_ids), "updated": updated, "skipped": skipped, "split": split},
+    )
+    await db.commit()
+
+    all_rows = (await db.execute(select(DatasetItem).where(DatasetItem.dataset_id == ds.id))).scalars().all()
+    return 200, {
+        "ok": True,
+        "updated": updated,
+        "skipped": skipped,
+        "status_counts": dict(Counter(r.status for r in all_rows)),
+        "split_counts": dict(Counter(r.split for r in all_rows)),
+    }
+
+
+async def auto_split_dataset(
+    db: AsyncSession,
+    *,
+    dataset_id: str,
+    train_ratio: int = 80,
+    val_ratio: int = 15,
+    test_ratio: int = 5,
+    seed: int = 42,
+    status_filter: str = "",
+    actor: str,
+    actor_tier: str,
+) -> tuple[int, dict[str, Any]]:
+    ds = await db.get(Dataset, dataset_id.strip())
+    if ds is None:
+        return 404, {"ok": False, "error": "dataset_not_found"}
+    if train_ratio < 0 or val_ratio < 0 or test_ratio < 0 or (train_ratio + val_ratio + test_ratio) != 100:
+        return 400, {"ok": False, "error": "ratios_must_sum_to_100"}
+
+    stmt = select(DatasetItem).where(DatasetItem.dataset_id == ds.id).order_by(DatasetItem.id.asc())
+    if status_filter:
+        stmt = stmt.where(DatasetItem.status == status_filter.strip())
+    items = list((await db.execute(stmt)).scalars().all())
+    if not items:
+        return 400, {"ok": False, "error": "no_items_to_split"}
+
+    rng = random.Random(int(seed))
+    rng.shuffle(items)
+    n = len(items)
+    n_test = round(n * test_ratio / 100) if test_ratio > 0 else 0
+    n_val = round(n * val_ratio / 100) if val_ratio > 0 else 0
+    if n_test + n_val > n:
+        n_test = min(n_test, n)
+        n_val = max(0, n - n_test)
+    n_train = n - n_val - n_test
+
+    for idx, it in enumerate(items):
+        if idx < n_train:
+            it.split = "train"
+        elif idx < n_train + n_val:
+            it.split = "val"
+        else:
+            it.split = "test"
+
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier=actor_tier,
+        category="dataset",
+        action="auto_split_dataset",
+        target=ds.id,
+        detail={"ratios": [train_ratio, val_ratio, test_ratio], "seed": seed, "total": n},
+    )
+    await db.commit()
+
+    all_rows = (await db.execute(select(DatasetItem).where(DatasetItem.dataset_id == ds.id))).scalars().all()
+    return 200, {
+        "ok": True,
+        "updated": n,
+        "split_counts": dict(Counter(r.split for r in all_rows)),
+    }
+
+
+async def _write_dataset_archive_to_zip(
+    db: AsyncSession,
+    settings: Settings,
+    ds: Dataset,
+    zf: zipfile.ZipFile,
+    *,
+    version_tag: str,
+    export_format: str = "standard",
+    include_statuses: list[str] | None = None,
+    splits: list[str] | None = None,
+) -> tuple[int, dict[str, int]]:
+    fmt = export_format if export_format in VALID_EXPORT_FORMATS else "standard"
+    statuses = [s.strip() for s in (include_statuses or ["approved"]) if s.strip()]
+    split_filter = [s.strip() for s in (splits or []) if s.strip()]
+
+    stmt = select(DatasetItem).where(DatasetItem.dataset_id == ds.id).order_by(DatasetItem.id.asc())
+    if statuses:
+        stmt = stmt.where(DatasetItem.status.in_(statuses))
+    if split_filter:
+        stmt = stmt.where(DatasetItem.split.in_(split_filter))
+    export_items = (await db.execute(stmt)).scalars().all()
+    if not export_items:
+        return 0, {}
+
+    split_counts: Counter[str] = Counter()
+    summary_buf = io.StringIO()
+    summary_writer = csv.writer(summary_buf)
+    summary_writer.writerow(["item_id", "filename", "split", "status", "width", "height", "version", "annotation_count", "author"])
+
+    categories = [
+        {
+            "id": int(c["id"]),
+            "name": str(c.get("name") or c.get("label") or c["id"]),
+            "supercategory": "maapetit",
+        }
+        for c in (ds.classes or [])
+        if isinstance(c, dict) and "id" in c
+    ]
+    coco_by_split: dict[str, dict[str, Any]] = {}
+    ann_seq = 1
+
+    for it in export_items:
+        img_path = safe_resolve_under(Path(settings.datasets_dir), it.rel_image_path)
+        if fmt != "labels_only" and (img_path is None or not img_path.is_file()):
+            continue
+        split_counts[it.split] += 1
+        if fmt != "labels_only" and img_path is not None and img_path.is_file():
+            zf.write(img_path, arcname=f"images/{it.split}/{it.filename}")
+
+        ann = await db.get(Annotation, it.current_annotation_id) if it.current_annotation_id else None
+        stem = Path(it.filename).stem
+        iw = int(it.width or 1280)
+        ih = int(it.height or 720)
+        boxes = list(ann.boxes or []) if ann else []
+        polys = list(ann.polygons or []) if ann else []
+        ann_count = len(boxes) if ds.task_type == "yolo" else len(polys)
+        summary_writer.writerow([
+            it.id,
+            it.filename,
+            it.split,
+            it.status,
+            iw,
+            ih,
+            ann.version if ann else 0,
+            ann_count,
+            ann.author if ann else "",
+        ])
+
+        if fmt == "coco_json":
+            sp_coco = coco_by_split.setdefault(
+                it.split,
+                {"images": [], "annotations": [], "categories": categories},
+            )
+            sp_coco["images"].append({
+                "id": it.id,
+                "file_name": f"images/{it.split}/{it.filename}",
+                "width": iw,
+                "height": ih,
+            })
+            if ds.task_type == "yolo":
+                for b in boxes:
+                    bw = float(b.get("w", 0)) * iw
+                    bh = float(b.get("h", 0)) * ih
+                    bx = float(b.get("cx", 0)) * iw - bw / 2
+                    by = float(b.get("cy", 0)) * ih - bh / 2
+                    sp_coco["annotations"].append({
+                        "id": ann_seq,
+                        "image_id": it.id,
+                        "category_id": int(b.get("cls", 0)),
+                        "bbox": [round(bx, 2), round(by, 2), round(bw, 2), round(bh, 2)],
+                        "area": round(max(0.0, bw * bh), 2),
+                        "segmentation": [],
+                        "iscrowd": 0,
+                    })
+                    ann_seq += 1
+            else:
+                for p in polys:
+                    pts = p.get("points") or []
+                    if len(pts) < 3:
+                        continue
+                    xs = [float(x) * iw for x, _ in pts]
+                    ys = [float(y) * ih for _, y in pts]
+                    min_x, max_x = min(xs), max(xs)
+                    min_y, max_y = min(ys), max(ys)
+                    flat_seg = [round(coord, 2) for x, y in zip(xs, ys) for coord in (x, y)]
+                    area = 0.5 * abs(
+                        sum(xs[k] * ys[(k + 1) % len(xs)] - xs[(k + 1) % len(xs)] * ys[k] for k in range(len(xs)))
+                    )
+                    sp_coco["annotations"].append({
+                        "id": ann_seq,
+                        "image_id": it.id,
+                        "category_id": int(p.get("cls", 0)),
+                        "bbox": [round(min_x, 2), round(min_y, 2), round(max_x - min_x, 2), round(max_y - min_y, 2)],
+                        "area": round(area, 2),
+                        "segmentation": [flat_seg],
+                        "iscrowd": 0,
+                    })
+                    ann_seq += 1
+        else:
+            if ds.task_type == "yolo":
+                zf.writestr(f"labels/{it.split}/{stem}.txt", format_yolo_txt(boxes))
+            else:
+                if fmt in ("yolo_txt", "labels_only"):
+                    zf.writestr(f"labels/{it.split}/{stem}.txt", _format_yolo_seg_txt(polys))
+                if fmt in ("standard", "labels_only") and ann and ann.mask_rel_path:
+                    mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
+                    if mpath is not None and mpath.is_file():
+                        zf.write(mpath, arcname=f"masks/{it.split}/{stem}.png")
+
+    if fmt == "coco_json":
+        for sp, payload in coco_by_split.items():
+            zf.writestr(f"annotations/instances_{sp}.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+    names_map = {
+        int(c["id"]): str(c.get("name") or c.get("label") or c["id"])
+        for c in (ds.classes or [])
+        if isinstance(c, dict) and "id" in c
+    }
+    data_yaml = {
+        "path": ".",
+        "train": "images/train",
+        "val": "images/val",
+        "test": "images/test",
+        "names": names_map,
+    }
+    zf.writestr("data.yaml", yaml.safe_dump(data_yaml, allow_unicode=True, sort_keys=False))
+    zf.writestr("summary.csv", summary_buf.getvalue())
+    manifest = {
+        "id": ds.id,
+        "name": ds.name,
+        "version": version_tag,
+        "export_format": fmt,
+        "statuses": statuses,
+        "task_type": ds.task_type,
+        "classes": ds.classes,
+        "splits": dict(split_counts),
+        "total_items": sum(split_counts.values()),
+    }
+    zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    return sum(split_counts.values()), dict(split_counts)
+
+
 async def build_dataset_release(
     db: AsyncSession,
     settings: Settings,
     *,
     dataset_id: str,
     version_tag: str,
+    export_format: str = "standard",
+    include_statuses: list[str] | None = None,
+    splits: list[str] | None = None,
     actor: str,
     actor_tier: str,
 ) -> tuple[int, dict[str, Any]]:
@@ -1299,16 +1682,6 @@ async def build_dataset_release(
     if dup is not None:
         return 409, {"ok": False, "error": "release_tag_already_exists"}
 
-    approved_items = (
-        await db.execute(
-            select(DatasetItem)
-            .where(DatasetItem.dataset_id == ds.id, DatasetItem.status == "approved")
-            .order_by(DatasetItem.id.asc())
-        )
-    ).scalars().all()
-    if not approved_items:
-        return 400, {"ok": False, "error": "no_approved_items"}
-
     zip_filename = f"{ds.id}-{vtag}.zip"
     zip_rel_path = f"archives/{zip_filename}"
     zip_path = safe_resolve_under(Path(settings.datasets_dir), zip_rel_path)
@@ -1316,54 +1689,29 @@ async def build_dataset_release(
         return 400, {"ok": False, "error": "invalid_archive_path"}
     zip_path.parent.mkdir(parents=True, exist_ok=True)
 
-    split_counts: Counter[str] = Counter()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for it in approved_items:
-            img_path = safe_resolve_under(Path(settings.datasets_dir), it.rel_image_path)
-            if img_path is None or not img_path.is_file():
-                continue
-            split_counts[it.split] += 1
-            zf.write(img_path, arcname=f"images/{it.split}/{it.filename}")
+        total_cnt, split_counts = await _write_dataset_archive_to_zip(
+            db,
+            settings,
+            ds,
+            zf,
+            version_tag=vtag,
+            export_format=export_format,
+            include_statuses=include_statuses or ["approved"],
+            splits=splits,
+        )
 
-            ann = await db.get(Annotation, it.current_annotation_id) if it.current_annotation_id else None
-            stem = Path(it.filename).stem
-            if ds.task_type == "yolo":
-                txt = format_yolo_txt(ann.boxes if ann else [])
-                zf.writestr(f"labels/{it.split}/{stem}.txt", txt)
-            else:
-                if ann and ann.mask_rel_path:
-                    mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
-                    if mpath is not None and mpath.is_file():
-                        zf.write(mpath, arcname=f"masks/{it.split}/{stem}.png")
-
-        # Include data.yaml & manifest.json inside archive
-        names_map = {int(c["id"]): str(c.get("name") or c.get("label") or c["id"]) for c in (ds.classes or []) if isinstance(c, dict) and "id" in c}
-        data_yaml = {
-            "path": ".",
-            "train": "images/train",
-            "val": "images/val",
-            "test": "images/test",
-            "names": names_map,
-        }
-        zf.writestr("data.yaml", yaml.safe_dump(data_yaml, allow_unicode=True, sort_keys=False))
-        manifest = {
-            "id": ds.id,
-            "name": ds.name,
-            "version": vtag,
-            "task_type": ds.task_type,
-            "classes": ds.classes,
-            "splits": dict(split_counts),
-            "total_items": sum(split_counts.values()),
-        }
-        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    if total_cnt == 0:
+        zip_path.unlink(missing_ok=True)
+        return 400, {"ok": False, "error": "no_matching_items_for_export"}
 
     raw_zip = zip_path.read_bytes()
     zsha = hashlib.sha256(raw_zip).hexdigest()
     rel_row = DatasetRelease(
         dataset_id=ds.id,
         version_tag=vtag,
-        item_count=sum(split_counts.values()),
-        split_counts=dict(split_counts),
+        item_count=total_cnt,
+        split_counts=split_counts,
         zip_filename=zip_filename,
         zip_rel_path=zip_rel_path,
         zip_sha256=zsha,
@@ -1379,26 +1727,162 @@ async def build_dataset_release(
         category="dataset",
         action="build_dataset_release",
         target=f"{ds.id}:{vtag}",
-        detail={"item_count": rel_row.item_count, "zip_sha256": zsha},
+        detail={"item_count": rel_row.item_count, "zip_sha256": zsha, "export_format": export_format},
     )
     await db.commit()
     await db.refresh(rel_row)
-    return 201, {
-        "ok": True,
-        "release": {
-            "id": rel_row.id,
-            "dataset_id": rel_row.dataset_id,
-            "version_tag": rel_row.version_tag,
-            "item_count": rel_row.item_count,
-            "split_counts": rel_row.split_counts,
-            "zip_filename": rel_row.zip_filename,
-            "zip_sha256": rel_row.zip_sha256,
-            "zip_size_bytes": rel_row.zip_size_bytes,
-            "status": rel_row.status,
-            "created_by": rel_row.created_by,
-            "created_at": int(rel_row.created_at.timestamp()),
-        },
-    }
+    return 201, {"ok": True, "release": _release_dict(rel_row, ds)}
+
+
+async def export_dataset_adhoc(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    dataset_id: str,
+    export_format: str = "standard",
+    include_statuses: list[str] | None = None,
+    splits: list[str] | None = None,
+    actor: str,
+    actor_tier: str,
+) -> tuple[int, bytes | dict[str, Any], str]:
+    ds = await db.get(Dataset, dataset_id.strip())
+    if ds is None:
+        return 404, {"ok": False, "error": "dataset_not_found"}, ""
+    fmt = export_format if export_format in VALID_EXPORT_FORMATS else "standard"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        total_cnt, split_counts = await _write_dataset_archive_to_zip(
+            db,
+            settings,
+            ds,
+            zf,
+            version_tag=f"adhoc-{fmt}",
+            export_format=fmt,
+            include_statuses=include_statuses or ["approved"],
+            splits=splits,
+        )
+    if total_cnt == 0:
+        return 400, {"ok": False, "error": "no_matching_items_for_export"}, ""
+
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier=actor_tier,
+        category="dataset",
+        action="export_adhoc",
+        target=ds.id,
+        detail={"format": fmt, "items": total_cnt, "splits": split_counts},
+        commit=True,
+    )
+    return 200, buf.getvalue(), f"{ds.id}-{fmt}.zip"
+
+
+async def delete_dataset_release(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    dataset_id: str,
+    release_id: int,
+    actor: str,
+    actor_tier: str,
+) -> tuple[int, dict[str, Any]]:
+    rel = await db.get(DatasetRelease, int(release_id))
+    if rel is None or rel.dataset_id != dataset_id.strip():
+        return 404, {"ok": False, "error": "release_not_found"}
+    zpath = safe_resolve_under(Path(settings.datasets_dir), rel.zip_rel_path)
+    if zpath is not None and zpath.is_file():
+        zpath.unlink(missing_ok=True)
+    tag = rel.version_tag
+    await db.delete(rel)
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier=actor_tier,
+        category="dataset",
+        action="delete_release",
+        target=f"{dataset_id}:{tag}",
+    )
+    await db.commit()
+    return 200, {"ok": True}
+
+
+async def list_all_releases(db: AsyncSession, dataset_id: str = "") -> list[dict[str, Any]]:
+    ds_map = {d.id: d for d in (await db.execute(select(Dataset))).scalars().all()}
+    stmt = select(DatasetRelease).order_by(desc(DatasetRelease.id))
+    if dataset_id.strip():
+        stmt = stmt.where(DatasetRelease.dataset_id == dataset_id.strip())
+    rows = (await db.execute(stmt)).scalars().all()
+    return [_release_dict(r, ds_map.get(r.dataset_id)) for r in rows]
+
+
+async def export_samples_archive(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    fmt: str = "zip",
+    triage_status: str = "",
+    scene: str = "",
+    lighting: str = "",
+    tokens: list[str] | None = None,
+    actor: str,
+    actor_tier: str,
+) -> tuple[int, bytes | dict[str, Any], str]:
+    stmt = select(RawSample).order_by(desc(RawSample.id))
+    clean_toks = [t.strip() for t in (tokens or []) if t.strip()]
+    if clean_toks:
+        stmt = stmt.where(RawSample.token.in_(clean_toks))
+    else:
+        if triage_status:
+            stmt = stmt.where(RawSample.triage_status == triage_status.strip())
+        if scene:
+            stmt = stmt.where(RawSample.scene == scene.strip())
+        if lighting:
+            stmt = stmt.where(RawSample.lighting == lighting.strip())
+    rows = (await db.execute(stmt.limit(500))).scalars().all()
+    if not rows:
+        return 404, {"ok": False, "error": "no_matching_samples"}, ""
+
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+    writer.writerow(["token", "scene", "event", "lighting", "version", "width", "height", "triage_status", "triage_by", "sha256"])
+    for r in rows:
+        writer.writerow([r.token, r.scene, r.event, r.lighting, r.version, r.width, r.height, r.triage_status, r.triage_by, r.sha256])
+
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier=actor_tier,
+        category="curation",
+        action="export_samples",
+        target=f"fmt:{fmt}",
+        detail={"count": len(rows), "triage_status": triage_status, "scene": scene},
+        commit=True,
+    )
+
+    if fmt == "csv":
+        return 200, csv_buf.getvalue().encode("utf-8"), "samples_manifest.csv"
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("samples_manifest.csv", csv_buf.getvalue())
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "total_samples": len(rows),
+                    "triage_status": triage_status,
+                    "scene": scene,
+                    "lighting": lighting,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+        )
+        for r in rows:
+            fpath = safe_resolve_under(Path(settings.samples_dir), r.rel_path)
+            if fpath is not None and fpath.is_file():
+                zf.write(fpath, arcname=f"images/{r.scene}/{r.token}{fpath.suffix.lower()}")
+    return 200, zip_buf.getvalue(), "maapetit_samples.zip"
 
 
 async def import_legacy_datasets(db: AsyncSession, settings: Settings, *, actor: str = "system") -> dict[str, Any]:

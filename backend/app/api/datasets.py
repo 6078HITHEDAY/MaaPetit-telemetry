@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -17,11 +17,16 @@ from app.db.models import Dataset, DatasetRelease
 from app.db.session import get_db
 from app.services.auth_service import record_audit, require_permission
 from app.services.dataset_service import (
+    auto_split_dataset,
+    batch_update_dataset_items,
     build_dataset_release,
     claim_dataset_item,
     claim_next_dataset_item,
     create_dataset,
+    delete_dataset_release,
+    export_dataset_adhoc,
     get_annotation_history,
+    list_all_releases,
     list_datasets,
     query_dataset_items,
     release_dataset_item,
@@ -68,6 +73,24 @@ class RollbackBody(BaseModel):
 
 class ReleaseBody(BaseModel):
     version_tag: str
+    export_format: str = "standard"
+    include_statuses: list[str] | None = None
+    splits: list[str] | None = None
+
+
+class BatchItemsBody(BaseModel):
+    item_ids: list[int] = Field(min_length=1, max_length=200)
+    action: str  # set_split | approve | reject | reset_pending | delete
+    split: str = ""
+    note: str = ""
+
+
+class AutoSplitBody(BaseModel):
+    train_ratio: int = Field(default=80, ge=0, le=100)
+    val_ratio: int = Field(default=15, ge=0, le=100)
+    test_ratio: int = Field(default=5, ge=0, le=100)
+    seed: int = 42
+    status_filter: str = ""
 
 
 class UpdateClassesBody(BaseModel):
@@ -177,6 +200,16 @@ async def api_datasets_download_legacy(
     return FileResponse(path=zpath, filename=rel.zip_filename, media_type="application/zip")
 
 
+@router.get("/releases")
+async def api_all_dataset_releases(
+    dataset_id: str = Query(""),
+    user: dict[str, Any] = Depends(require_permission("datasets")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = await list_all_releases(db, dataset_id=dataset_id)
+    return {"ok": True, "releases": rows}
+
+
 @router.patch("/{dataset_id}/classes")
 async def api_datasets_update_classes(
     dataset_id: str,
@@ -202,7 +235,7 @@ async def api_datasets_items(
     item_status: str = Query("", alias="status"),
     q: str = Query(""),
     offset: int = Query(0, ge=0),
-    limit: int = Query(24, ge=1, le=60),
+    limit: int = Query(24, ge=1, le=120),
     user: dict[str, Any] = Depends(require_permission("datasets")),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
@@ -216,6 +249,79 @@ async def api_datasets_items(
         limit=limit,
     )
     return JSONResponse(status_code=code, content=payload)
+
+
+@router.post("/{dataset_id}/items/batch")
+async def api_dataset_items_batch(
+    dataset_id: str,
+    body: BatchItemsBody,
+    user: dict[str, Any] = Depends(require_permission("dataset_manage")),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    code, payload = await batch_update_dataset_items(
+        db,
+        dataset_id=dataset_id,
+        item_ids=body.item_ids,
+        action=body.action,
+        split=body.split,
+        note=body.note,
+        actor=user["login"],
+        actor_tier=user["tier"],
+        force=bool(user.get("permissions", {}).get("force_unlock")),
+    )
+    return JSONResponse(status_code=code, content=payload)
+
+
+@router.post("/{dataset_id}/auto-split")
+async def api_dataset_auto_split(
+    dataset_id: str,
+    body: AutoSplitBody,
+    user: dict[str, Any] = Depends(require_permission("dataset_manage")),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    code, payload = await auto_split_dataset(
+        db,
+        dataset_id=dataset_id,
+        train_ratio=body.train_ratio,
+        val_ratio=body.val_ratio,
+        test_ratio=body.test_ratio,
+        seed=body.seed,
+        status_filter=body.status_filter,
+        actor=user["login"],
+        actor_tier=user["tier"],
+    )
+    return JSONResponse(status_code=code, content=payload)
+
+
+@router.get("/{dataset_id}/export")
+async def api_dataset_adhoc_export(
+    dataset_id: str,
+    format: str = Query("standard"),
+    statuses: str = Query("approved"),
+    splits: str = Query(""),
+    user: dict[str, Any] = Depends(require_permission("datasets")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    status_list = [s.strip() for s in statuses.split(",") if s.strip()] if statuses else []
+    split_list = [s.strip() for s in splits.split(",") if s.strip()] if splits else []
+    code, data_or_err, fname = await export_dataset_adhoc(
+        db,
+        settings,
+        dataset_id=dataset_id,
+        export_format=format,
+        include_statuses=status_list,
+        splits=split_list,
+        actor=user["login"],
+        actor_tier=user["tier"],
+    )
+    if code != 200 or not isinstance(data_or_err, (bytes, bytearray)):
+        return JSONResponse(status_code=code, content=data_or_err)
+    return Response(
+        content=bytes(data_or_err),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.post("/{dataset_id}/claim-next")
@@ -431,6 +537,28 @@ async def api_dataset_create_release(
         settings,
         dataset_id=dataset_id,
         version_tag=body.version_tag,
+        export_format=body.export_format,
+        include_statuses=body.include_statuses,
+        splits=body.splits,
+        actor=user["login"],
+        actor_tier=user["tier"],
+    )
+    return JSONResponse(status_code=code, content=payload)
+
+
+@router.delete("/{dataset_id}/releases/{release_id}")
+async def api_dataset_delete_release(
+    dataset_id: str,
+    release_id: int,
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    code, payload = await delete_dataset_release(
+        db,
+        settings,
+        dataset_id=dataset_id,
+        release_id=release_id,
         actor=user["login"],
         actor_tier=user["tier"],
     )
@@ -461,3 +589,13 @@ async def api_dataset_download_release(
         commit=True,
     )
     return FileResponse(path=zpath, filename=rel.zip_filename, media_type="application/zip")
+
+
+@router.get("/releases")
+async def api_all_dataset_releases(
+    dataset_id: str = Query(""),
+    user: dict[str, Any] = Depends(require_permission("datasets")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = await list_all_releases(db, dataset_id=dataset_id)
+    return {"ok": True, "releases": rows}

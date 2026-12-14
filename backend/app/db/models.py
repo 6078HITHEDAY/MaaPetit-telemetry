@@ -88,9 +88,14 @@ class McpToken(Base):
     prefix: Mapped[str] = mapped_column(String(32), nullable=False)
     login: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(80), default="Coding Agent", nullable=False)
-    scopes: Mapped[list[str]] = mapped_column(JSONBType, default=lambda: ["read"], nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(JSONBType, default=lambda: ["telemetry:read"], nullable=False)
+    allowed_datasets: Mapped[list[str]] = mapped_column(JSONBType, default=list, nullable=False)
+    is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    call_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_tool: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

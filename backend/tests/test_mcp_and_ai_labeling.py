@@ -269,3 +269,118 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
         ]["content"][0]["text"]
     )
     assert ov_res["datasets"][0]["status_counts"]["in_review"] == 1
+
+
+@pytest.mark.asyncio
+async def test_granular_mcp_scopes_datasets_lifecycle_and_policy(test_env):
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.db.base import utcnow
+    from app.db.models import McpToken
+
+    client = test_env["client"]
+    cookie_for = test_env["cookie_for"]
+    session_factory = test_env["app"].state.session_factory
+
+    l3_cookies = cookie_for("alice_maint", "maintainer")
+    owner_cookies = cookie_for("architect9331", "owner")
+
+    await client.post(
+        "/api/datasets",
+        json={"id": "ai_det_v1", "name": "Det", "task_type": "yolo", "classes": [{"id": 0, "name": "bobber", "label": "浮漂"}]},
+        cookies=l3_cookies,
+    )
+    await client.post(
+        "/api/datasets",
+        json={"id": "ai_seg_v1", "name": "Seg", "task_type": "seg", "classes": [{"id": 0, "name": "water", "label": "海面"}]},
+        cookies=l3_cookies,
+    )
+
+    # /api/mcp/meta returns scopes, tools, datasets, policy
+    meta = (await client.get("/api/mcp/meta", cookies=l3_cookies)).json()
+    assert meta["ok"] is True
+    assert len(meta["scopes"]) == 5
+    assert all(s["allowed"] is True for s in meta["scopes"])
+    assert len(meta["datasets"]) == 2
+
+    # Issue scoped token limited to dataset:read + labeling:write on ai_det_v1 only, 30d TTL
+    cr = (
+        await client.post(
+            "/api/mcp/tokens",
+            json={
+                "label": "Scoped Labeler",
+                "scopes": ["dataset:read", "labeling:write"],
+                "expires_in_days": 30,
+                "allowed_datasets": ["ai_det_v1"],
+            },
+            cookies=l3_cookies,
+        )
+    )
+    assert cr.status_code == 201
+    tok_obj = cr.json()["token"]
+    tok_id = tok_obj["id"]
+    raw_tok = tok_obj["token"]
+    assert tok_obj["expires_at"] > 0
+    assert tok_obj["allowed_datasets"] == ["ai_det_v1"]
+
+    # Tool list excludes telemetry_query, diagnostics_inspect, curation_triage
+    tools = {t["name"] for t in (await _mcp_call(client, raw_tok, "tools/list")).json()["result"]["tools"]}
+    assert tools == {"dataset_overview", "dataset_export_url", "curation_next_batch", "labeling_next_batch", "labeling_lock", "labeling_submit"}
+
+    # Allowed dataset works; disallowed dataset is blocked
+    ov = json.loads((await _mcp_call(client, raw_tok, "tools/call", {"name": "dataset_overview", "arguments": {}})).json()["result"]["content"][0]["text"])
+    assert [d["id"] for d in ov["datasets"]] == ["ai_det_v1"]
+
+    bad_ds = (await _mcp_call(client, raw_tok, "tools/call", {"name": "labeling_next_batch", "arguments": {"dataset_id": "ai_seg_v1"}})).json()
+    assert bad_ds["result"]["isError"] is True
+    assert "dataset_not_allowed" in bad_ds["result"]["content"][0]["text"]
+
+    # Disable token -> 401; re-enable + expand scope -> 200
+    assert (await client.patch(f"/api/mcp/tokens/{tok_id}", json={"is_disabled": True}, cookies=l3_cookies)).status_code == 200
+    assert (await _mcp_call(client, raw_tok, "tools/list")).status_code == 401
+
+    up = await client.patch(
+        f"/api/mcp/tokens/{tok_id}",
+        json={"is_disabled": False, "scopes": ["telemetry:read", "dataset:read", "labeling:write"]},
+        cookies=l3_cookies,
+    )
+    assert up.status_code == 200
+    whoami = json.loads((await _mcp_call(client, raw_tok, "tools/call", {"name": "platform_whoami", "arguments": {}})).json()["result"]["content"][0]["text"])
+    assert whoami["token_id"] == tok_id
+    assert whoami["allowed_datasets"] == ["ai_det_v1"]
+
+    # Personal call log & token call_count updated
+    my_calls = (await client.get(f"/api/mcp/calls?token_id={tok_id}", cookies=l3_cookies)).json()["calls"]
+    assert len(my_calls) >= 2
+    assert my_calls[0]["token_id"] == tok_id
+
+    # Global write kill-switch hides write tools and blocks labeling_submit
+    pol = await client.post("/api/admin/mcp", json={"action": "update_policy", "global_write_enabled": False}, cookies=owner_cookies)
+    assert pol.status_code == 200
+    tools_ro = {t["name"] for t in (await _mcp_call(client, raw_tok, "tools/list")).json()["result"]["tools"]}
+    assert "labeling_submit" not in tools_ro
+    blk = (await _mcp_call(client, raw_tok, "tools/call", {"name": "labeling_submit", "arguments": {"submissions": [{"item_id": 1}]}})).json()
+    assert blk["result"]["isError"] is True
+    assert "global_mcp_write_disabled" in blk["result"]["content"][0]["text"]
+    await client.post("/api/admin/mcp", json={"action": "update_policy", "global_write_enabled": True}, cookies=owner_cookies)
+
+    # Rotate token -> old invalidated, new works
+    rot = await client.post(f"/api/mcp/tokens/{tok_id}/rotate", cookies=l3_cookies)
+    assert rot.status_code == 201
+    new_tok_id = rot.json()["token"]["id"]
+    new_raw_tok = rot.json()["token"]["token"]
+    assert (await _mcp_call(client, raw_tok, "tools/list")).status_code == 401
+    assert (await _mcp_call(client, new_raw_tok, "tools/list")).status_code == 200
+
+    # Expired token rejected
+    async with session_factory() as db:
+        row = (await db.execute(select(McpToken).where(McpToken.id == new_tok_id))).scalar_one()
+        row.expires_at = utcnow() - timedelta(minutes=5)
+        await db.commit()
+    assert (await _mcp_call(client, new_raw_tok, "tools/list")).status_code == 401
+
+    # Owner admin summary & bulk revoke
+    adm = (await client.get("/api/admin/mcp", cookies=owner_cookies)).json()
+    assert adm["stats"]["expired_tokens"] >= 1
+    assert (await client.post("/api/admin/mcp", json={"action": "revoke_user_tokens", "login": "alice_maint"}, cookies=owner_cookies)).status_code == 200
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import zipfile
 
@@ -352,3 +353,136 @@ async def test_curation_and_annotation_lifecycle(test_env):
     )
     assert r_mcp_guard.status_code == 200 and r_mcp_guard.json()["result"]["isError"] is True
     assert "human_annotation_protected" in r_mcp_guard.json()["result"]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_unified_organization_and_multi_format_export(test_env):
+    client = test_env["client"]
+    settings = test_env["settings"]
+    cookie_for = test_env["cookie_for"]
+
+    l3_cookies = cookie_for("alice_maint", "maintainer")
+    owner_cookies = cookie_for("architect9331", "owner")
+
+    # Seed 5 distinct raw samples
+    sdir = settings.samples_dir / "startup_ocean" / "day_bright"
+    sdir.mkdir(parents=True)
+    for idx in range(5):
+        img_bytes = _make_png_bytes((10 + idx * 35, 100, 180))
+        (sdir / f"20261214-08000{idx}_v0.2.6-beta.5_aabbccddeeff_00112233445{idx}.png").write_bytes(img_bytes)
+    await client.post("/api/admin/sync", json={"target": "samples"}, cookies=owner_cookies)
+    samples = (await client.get("/api/samples", cookies=l3_cookies)).json()["items"]
+    assert len(samples) == 5
+
+    # Export raw samples (CSV + ZIP)
+    r_csv = await client.get("/api/samples/export?format=csv", cookies=l3_cookies)
+    assert r_csv.status_code == 200
+    assert "token,scene,event" in r_csv.text
+
+    r_szip = await client.get("/api/samples/export?format=zip", cookies=l3_cookies)
+    assert r_szip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_szip.content)) as zf:
+        snames = set(zf.namelist())
+        assert "samples_manifest.csv" in snames
+        assert "manifest.json" in snames
+        assert sum(1 for n in snames if n.startswith("images/")) == 5
+
+    # Create both YOLO and Seg datasets and promote all 5 samples into each
+    await client.post(
+        "/api/datasets",
+        json={"id": "org_yolo", "name": "Org YOLO", "task_type": "yolo", "classes": [{"id": 0, "name": "fish", "label": "鱼影"}]},
+        cookies=l3_cookies,
+    )
+    await client.post(
+        "/api/datasets",
+        json={"id": "org_seg", "name": "Org Seg", "task_type": "seg", "classes": [{"id": 1, "name": "ocean", "label": "海面"}]},
+        cookies=l3_cookies,
+    )
+    toks = [s["id"] for s in samples]
+    assert (await client.post("/api/samples/promote", json={"dataset_id": "org_yolo", "sample_tokens": toks, "split": "train"}, cookies=l3_cookies)).status_code == 200
+    assert (await client.post("/api/samples/promote", json={"dataset_id": "org_seg", "sample_tokens": toks, "split": "train"}, cookies=l3_cookies)).status_code == 200
+
+    yolo_items = (await client.get("/api/datasets/org_yolo/items", cookies=l3_cookies)).json()["items"]
+    seg_items = (await client.get("/api/datasets/org_seg/items", cookies=l3_cookies)).json()["items"]
+
+    # Annotate first 4 items in both datasets cleanly
+    for it in yolo_items[:4]:
+        await client.post(
+            f"/api/datasets/items/{it['id']}/annotations",
+            json={"boxes": [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.3, "h": 0.3}], "auto_approve": True},
+            cookies=l3_cookies,
+        )
+    for it in seg_items[:4]:
+        await client.post(
+            f"/api/datasets/items/{it['id']}/annotations",
+            json={"polygons": [{"cls": 1, "points": [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]}], "auto_approve": True},
+            cookies=l3_cookies,
+        )
+
+    # Batch set_split, reject, approve, delete on YOLO & Seg
+    r_bsp = await client.post(
+        "/api/datasets/org_yolo/items/batch",
+        json={"item_ids": [yolo_items[3]["id"]], "action": "set_split", "split": "val"},
+        cookies=l3_cookies,
+    )
+    assert r_bsp.status_code == 200 and r_bsp.json()["split_counts"]["val"] == 1
+
+    # Auto-split 60/20/20 on Seg
+    r_as = await client.post(
+        "/api/datasets/org_seg/auto-split",
+        json={"train_ratio": 60, "val_ratio": 20, "test_ratio": 20, "seed": 7},
+        cookies=l3_cookies,
+    )
+    assert r_as.status_code == 200 and r_as.json()["updated"] == 5
+    sc = r_as.json()["split_counts"]
+    assert sc.get("train", 0) == 3 and sc.get("val", 0) == 1 and sc.get("test", 0) == 1
+
+    # Batch delete unannotated 5th item from YOLO
+    r_del = await client.post(
+        "/api/datasets/org_yolo/items/batch",
+        json={"item_ids": [yolo_items[4]["id"]], "action": "delete"},
+        cookies=l3_cookies,
+    )
+    assert r_del.status_code == 200 and r_del.json()["updated"] == 1
+
+    # Ad-hoc exports across formats: coco_json (YOLO), yolo_txt (Seg polygons!), labels_only (Seg)
+    r_coco = await client.get("/api/datasets/org_yolo/export?format=coco_json&statuses=approved", cookies=l3_cookies)
+    assert r_coco.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_coco.content)) as zf:
+        cnames = set(zf.namelist())
+        assert "annotations/instances_train.json" in cnames
+        assert "annotations/instances_val.json" in cnames
+        assert "summary.csv" in cnames
+        coco_data = json.loads(zf.read("annotations/instances_train.json"))
+        assert len(coco_data["annotations"]) == 3
+
+    r_yseg = await client.get("/api/datasets/org_seg/export?format=yolo_txt&statuses=approved", cookies=l3_cookies)
+    assert r_yseg.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_yseg.content)) as zf:
+        seg_txts = [n for n in zf.namelist() if n.startswith("labels/") and n.endswith(".txt")]
+        assert len(seg_txts) == 4
+        assert zf.read(seg_txts[0]).decode("utf-8").startswith("1 ")
+
+    r_lbl = await client.get("/api/datasets/org_seg/export?format=labels_only&statuses=approved", cookies=l3_cookies)
+    assert r_lbl.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_lbl.content)) as zf:
+        assert not any(n.startswith("images/") for n in zf.namelist())
+        assert any(n.startswith("masks/") for n in zf.namelist())
+
+    # Releases: create with format, list via /api/datasets/releases, then delete
+    r_rel = await client.post(
+        "/api/datasets/org_seg/releases",
+        json={"version_tag": "v2.0-coco", "export_format": "coco_json", "include_statuses": ["approved"]},
+        cookies=l3_cookies,
+    )
+    assert r_rel.status_code == 201
+    rel_id = r_rel.json()["release"]["id"]
+
+    all_rels = (await client.get("/api/datasets/releases", cookies=l3_cookies)).json()["releases"]
+    assert any(r["id"] == rel_id and r["dataset_id"] == "org_seg" for r in all_rels)
+
+    r_del_rel = await client.delete(f"/api/datasets/org_seg/releases/{rel_id}", cookies=l3_cookies)
+    assert r_del_rel.status_code == 200
+    all_rels_after = (await client.get("/api/datasets/releases", cookies=l3_cookies)).json()["releases"]
+    assert all(r["id"] != rel_id for r in all_rels_after)
+
