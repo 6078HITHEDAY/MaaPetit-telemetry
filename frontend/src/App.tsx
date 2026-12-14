@@ -13,7 +13,9 @@ import { FeedbackPage } from './features/diagnostics/FeedbackPage';
 import { BundlesPage } from './features/diagnostics/BundlesPage';
 import { CurationPage } from './features/curation/CurationPage';
 import { DatasetsPage } from './features/labeling/DatasetsPage';
+import { DatasetOrganizePage } from './features/labeling/DatasetOrganizePage';
 import { LabelingWorkbenchPage } from './features/labeling/LabelingWorkbenchPage';
+import { McpPage } from './features/mcp/McpPage';
 import { AdminPage } from './features/admin/AdminPage';
 
 const queryClient = new QueryClient({
@@ -103,7 +105,10 @@ function AuthenticatedApp() {
         {p.bundles && <Route path="/bundles" element={<BundlesPage />} />}
         {(p.samples || p.curate) && <Route path="/curation" element={<CurationPage />} />}
         {p.datasets && <Route path="/datasets" element={<DatasetsPage />} />}
+        {p.datasets && <Route path="/datasets/:datasetId/organize" element={<DatasetOrganizePage />} />}
         {p.datasets && <Route path="/datasets/:datasetId/label" element={<LabelingWorkbenchPage me={me} />} />}
+        <Route path="/mcp" element={<McpPage me={me} />} />
+        {p.admin && <Route path="/admin/mcp" element={<Navigate to="/admin/access" replace />} />}
         {p.admin && <Route path="/admin/:section" element={<AdminPage />} />}
         {p.admin && <Route path="/admin" element={<Navigate to="/admin/access" replace />} />}
         <Route path="*" element={<Navigate to="/overview" replace />} />

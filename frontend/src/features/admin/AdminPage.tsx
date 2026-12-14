@@ -1,10 +1,34 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, fmtEpoch } from '../../api/client';
+import type { McpScopeSpec, McpTokenInfo } from '../../api/types';
 import { DataTable } from '../../components/DataTable';
 import { AppIcon } from '../../components/Icon';
 import { Select } from '../../components/Select';
+import { McpTokenEditorModal } from '../mcp/McpTokenEditorModal';
+import {
+  formatScopeLabel,
+  getRequestStatusMeta,
+  getTokenStatusMeta,
+  hasWriteScope,
+} from '../mcp/mcpLabels';
+
+function formatAuditDetail(row: any): string {
+  const d = row?.detail || {};
+  if (row.category === 'mcp' && row.action === 'tool_call') {
+    const statusTxt = d.ok === false ? '✕ 失败' : '✓ 成功';
+    const dur = d.duration_ms !== undefined ? `${d.duration_ms}ms` : '';
+    const tid = d.token_id ? `token:${d.token_id}` : '';
+    const keys = Array.isArray(d.args_keys) && d.args_keys.length > 0 ? `args:[${d.args_keys.join(',')}]` : '';
+    return [statusTxt, dur, tid, keys].filter(Boolean).join(' · ');
+  }
+  const pairs = Object.entries(d)
+    .filter(([, v]) => v !== '' && v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0))
+    .slice(0, 4)
+    .map(([k, v]) => `${k}:${Array.isArray(v) ? v.join(',') : typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+  return pairs.join(' · ') || '—';
+}
 
 export function AdminPage() {
   const { section = 'access' } = useParams();
@@ -14,25 +38,62 @@ export function AdminPage() {
   const [newLogin, setNewLogin] = useState('');
   const [newTier, setNewTier] = useState('contributor');
   const [newNote, setNewNote] = useState('');
-  const [auditCat, setAuditCat] = useState('');
 
-  const accessQ = useQuery({ queryKey: ['admin-access'], queryFn: api.adminAccess, enabled: section === 'access' });
-  const mcpQ = useQuery({ queryKey: ['admin-mcp'], queryFn: api.adminMcp, enabled: section === 'mcp' });
+  // Unified MCP governance state inside `access`
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [tokenSearch, setTokenSearch] = useState('');
+  const [tokenStatusFilter, setTokenStatusFilter] = useState('active_or_paused');
+  const [tokenWriteOnly, setTokenWriteOnly] = useState(false);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [editingToken, setEditingToken] = useState<McpTokenInfo | null>(null);
+  const [editError, setEditError] = useState('');
+  const [policyMaxTokens, setPolicyMaxTokens] = useState(5);
+  const [policyMaxTtl, setPolicyMaxTtl] = useState(0);
+
+  // Audit filters
+  const [auditCat, setAuditCat] = useState('');
+  const [auditActor, setAuditActor] = useState('');
+  const [auditStatus, setAuditStatus] = useState('');
+
+  const isAccess = section === 'access' || section === 'mcp';
+
+  const accessQ = useQuery({ queryKey: ['admin-access'], queryFn: api.adminAccess, enabled: isAccess });
+  const mcpQ = useQuery({ queryKey: ['admin-mcp'], queryFn: api.adminMcp, enabled: isAccess });
   const syncQ = useQuery({ queryKey: ['admin-sync'], queryFn: api.adminSync, enabled: section === 'ops' });
   const healthQ = useQuery({ queryKey: ['admin-health'], queryFn: api.adminHealth, enabled: section === 'ops' });
   const quarQ = useQuery({ queryKey: ['admin-quar'], queryFn: api.adminQuarantine, enabled: section === 'curation' });
   const locksQ = useQuery({ queryKey: ['admin-locks'], queryFn: api.adminLocks, enabled: section === 'curation' });
-  const auditQ = useQuery({ queryKey: ['admin-audit', auditCat], queryFn: () => api.adminAudit(auditCat, 100), enabled: section === 'audit' });
+  const auditQ = useQuery({
+    queryKey: ['admin-audit', auditCat, auditActor, auditStatus],
+    queryFn: () => api.adminAudit(auditCat, 150, auditActor, auditStatus),
+    enabled: section === 'audit',
+  });
+
+  useEffect(() => {
+    const pol = mcpQ.data?.policy;
+    if (!pol) return;
+    setPolicyMaxTokens(Number(pol.max_active_tokens_per_user ?? 5));
+    setPolicyMaxTtl(Number(pol.max_token_ttl_days ?? 0));
+  }, [mcpQ.data?.policy]);
 
   const accessMut = useMutation({
     mutationFn: api.adminAccessMutate,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-access'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-access'] });
+      qc.invalidateQueries({ queryKey: ['admin-mcp'] });
+    },
   });
   const mcpMut = useMutation({
     mutationFn: api.adminMcpMutate,
     onSuccess: () => {
+      setConfirmRevokeId(null);
+      setEditingToken(null);
+      setEditError('');
       qc.invalidateQueries({ queryKey: ['admin-mcp'] });
       qc.invalidateQueries({ queryKey: ['admin-access'] });
+    },
+    onError: (err: any) => {
+      setEditError(err?.data?.error || err?.message || '操作失败');
     },
   });
   const syncMut = useMutation({
@@ -52,12 +113,56 @@ export function AdminPage() {
   });
 
   const tabs = [
-    ['access', '成员权限'],
-    ['mcp', 'MCP 与提权'],
+    ['access', '成员与权限'],
     ['ops', '同步与健康'],
     ['curation', '标注锁与隔离'],
     ['audit', '安全审计'],
   ];
+
+  const allTokens: McpTokenInfo[] = mcpQ.data?.tokens || [];
+  const allRequests: Array<Record<string, any>> = mcpQ.data?.access_requests || [];
+  const mcpScopes: McpScopeSpec[] = mcpQ.data?.scopes || [];
+  const mcpDatasets: Array<{ id: string; name: string; task_type: string }> = mcpQ.data?.datasets || [];
+  const mcpStats = mcpQ.data?.stats;
+  const mcpPolicy = mcpQ.data?.policy;
+
+  const memberRankByLogin = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const ow of accessQ.data?.owners || []) {
+      m[String(ow).toLowerCase()] = 4;
+    }
+    for (const mem of accessQ.data?.members || []) {
+      m[String(mem.login).toLowerCase()] = Number(mem.tier_rank || 1);
+    }
+    return m;
+  }, [accessQ.data?.members, accessQ.data?.owners]);
+
+  const filteredTokens = useMemo(() => {
+    const q = tokenSearch.trim().toLowerCase();
+    return allTokens.filter((t) => {
+      if (q && !t.login.toLowerCase().includes(q) && !t.label.toLowerCase().includes(q) && !t.id.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (tokenStatusFilter === 'active_or_paused' && (t.status === 'revoked' || t.status === 'expired')) {
+        return false;
+      }
+      if (tokenStatusFilter !== 'all' && tokenStatusFilter !== 'active_or_paused' && t.status !== tokenStatusFilter) {
+        return false;
+      }
+      if (tokenWriteOnly && !hasWriteScope(t.scopes)) {
+        return false;
+      }
+      return true;
+    });
+  }, [allTokens, tokenSearch, tokenStatusFilter, tokenWriteOnly]);
+
+  const auditCsvHref = useMemo(() => {
+    const qs = new URLSearchParams({ format: 'csv', limit: '300' });
+    if (auditCat) qs.set('category', auditCat);
+    if (auditActor.trim()) qs.set('actor', auditActor.trim());
+    if (auditStatus) qs.set('status', auditStatus);
+    return `/api/admin/audit?${qs.toString()}`;
+  }, [auditActor, auditCat, auditStatus]);
 
   return (
     <div className="space-y-12">
@@ -68,7 +173,7 @@ export function AdminPage() {
             <button
               key={k}
               type="button"
-              className={section === k ? 'active' : ''}
+              className={(isAccess && k === 'access') || section === k ? 'active' : ''}
               onClick={() => navigate(`/admin/${k}`)}
             >
               {lbl}
@@ -77,198 +182,548 @@ export function AdminPage() {
         </div>
       </div>
 
-      {section === 'access' && accessQ.data && (
+      {isAccess && (accessQ.data || mcpQ.data) && (
         <div className="space-y-12">
-          <form
-            className="flex flex-wrap items-center gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!newLogin.trim()) return;
-              accessMut.mutate({ action: 'set_tier', login: newLogin.trim(), tier: newTier, note: newNote.trim() });
-              setNewLogin('');
-              setNewNote('');
-            }}
-          >
-            <input
-              type="text"
-              className="mp-input w-56"
-              placeholder="GitHub 用户名"
-              value={newLogin}
-              onChange={(e) => setNewLogin(e.target.value)}
-            />
-            <Select
-              value={newTier}
-              onChange={setNewTier}
-              ariaLabel="成员权限等级"
-              options={[
-                { value: 'contributor', label: 'L1 · 贡献者' },
-                { value: 'core', label: 'L2 · 核心协作者' },
-                { value: 'maintainer', label: 'L3 · 视觉维护者' },
-              ]}
-            />
-            <input
-              type="text"
-              className="mp-input w-56"
-              placeholder="备注"
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-            />
-            <button type="submit" className="mp-btn mp-btn-primary">
-              添加成员
-            </button>
-            <button
-              type="button"
-              className="mp-btn"
-              onClick={() => accessMut.mutate({ action: 'sync_candidates' })}
-            >
-              <AppIcon name="refresh" /> 同步仓库候选人
-            </button>
-          </form>
-
-          <DataTable
-            caption="授权名单"
-            rows={accessQ.data.members || []}
-            rowKey={(m: any) => m.login}
-            columns={[
-              { key: 'login', label: '成员', render: (m: any) => <span className="font-medium">@{m.login}</span> },
-              { key: 'tier', label: '等级', render: (m: any) => <span className="text-[#0071E3] font-medium">{m.tier_code} · {m.tier_label}</span> },
-              { key: 'note', label: '备注', render: (m: any) => <span className="text-[var(--ink-muted)]">{m.note || '—'}</span> },
-              {
-                key: 'actions',
-                label: '',
-                align: 'right',
-                render: (m: any) => (
-                  <div className="intent-actions inline-flex items-center gap-2">
-                    <button
-                      type="button"
-                      className="mp-btn h-8"
-                      onClick={() => accessMut.mutate({ action: 'remove', login: m.login })}
-                    >
-                      移除
-                    </button>
-                    <button
-                      type="button"
-                      className="mp-btn mp-btn-danger h-8"
-                      onClick={() => accessMut.mutate({ action: 'block', login: m.login })}
-                    >
-                      拉黑
-                    </button>
+          {/* 1. Unified Permissions & MCP Overview KPIs + Global Kill-Switch */}
+          {mcpStats && mcpPolicy && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
+                <div className="bg-[var(--surface)] rounded-[16px] p-5">
+                  <div className="text-[13px] text-[var(--ink-muted)] mb-1.5">授权成员 / Owner</div>
+                  <div className="text-[26px] font-semibold num">
+                    {(accessQ.data?.members?.length ?? 0) + (accessQ.data?.owners?.length ?? 0)}
                   </div>
-                ),
-              },
-            ]}
-          />
+                </div>
+                <div className="bg-[var(--surface)] rounded-[16px] p-5">
+                  <div className="text-[13px] text-[var(--ink-muted)] mb-1.5">有效 MCP Token</div>
+                  <div className="text-[26px] font-semibold num">
+                    {mcpStats.active_tokens}
+                    {mcpStats.disabled_tokens > 0 && (
+                      <span className="text-[13px] font-normal text-[#B45309] ml-2">
+                        ({mcpStats.disabled_tokens} 已暂停)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="bg-[var(--surface)] rounded-[16px] p-5">
+                  <div className="text-[13px] text-[var(--ink-muted)] mb-1.5">24h MCP 调用</div>
+                  <div className="text-[26px] font-semibold num">
+                    {mcpStats.calls_24h}
+                    {mcpStats.failed_calls_24h > 0 && (
+                      <span className="text-[13px] font-normal text-[#DC2626] ml-2">
+                        ({mcpStats.failed_calls_24h} 失败)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="bg-[var(--surface)] rounded-[16px] p-5">
+                  <div className="text-[13px] text-[var(--ink-muted)] mb-1.5">待审批提权</div>
+                  <div
+                    className="text-[26px] font-semibold num"
+                    style={{ color: mcpStats.pending_requests > 0 ? '#B45309' : '#181818' }}
+                  >
+                    {mcpStats.pending_requests}
+                  </div>
+                </div>
+              </div>
 
-          {(accessQ.data.candidates || []).length > 0 && (
+              <div className="rounded-[16px] border border-[var(--line)] bg-[#FFFFFF] px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="text-[14px] font-semibold text-[#181818]">全局 MCP 策略</span>
+                  <button
+                    type="button"
+                    disabled={mcpMut.isPending}
+                    onClick={() =>
+                      mcpMut.mutate({
+                        action: 'update_policy',
+                        global_write_enabled: !mcpPolicy.global_write_enabled,
+                      })
+                    }
+                    className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors ${
+                      mcpPolicy.global_write_enabled
+                        ? 'bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
+                        : 'bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2]'
+                    }`}
+                  >
+                    {mcpPolicy.global_write_enabled
+                      ? '● AI 写入（清洗与打标）已开启 · 点击暂停'
+                      : '■ AI 写入已全局熔断（仅只读）· 点击恢复'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3 flex-wrap text-[13px]">
+                  <label className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+                    <span>单人 Token 上限</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      className="mp-input h-8 w-16 px-2 text-center num"
+                      value={policyMaxTokens}
+                      onChange={(e) => setPolicyMaxTokens(Number(e.target.value || 5))}
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+                    <span>最长有效期 (天，0 不限)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      className="mp-input h-8 w-20 px-2 text-center num"
+                      value={policyMaxTtl}
+                      onChange={(e) => setPolicyMaxTtl(Number(e.target.value || 0))}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="mp-btn h-8 px-3"
+                    disabled={mcpMut.isPending}
+                    onClick={() =>
+                      mcpMut.mutate({
+                        action: 'update_policy',
+                        max_active_tokens_per_user: policyMaxTokens,
+                        max_token_ttl_days: policyMaxTtl,
+                      })
+                    }
+                  >
+                    保存策略
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Pending / Historical Tier Upgrade Requests */}
+          {allRequests.length > 0 && (
             <section className="space-y-4">
-              <h2 className="mp-title">GitHub 仓库候选人</h2>
+              <h2 className="mp-title">提权申请审批 ({mcpStats?.pending_requests ?? 0} 待审)</h2>
               <DataTable
-                caption="仓库候选人"
-                rows={accessQ.data.candidates}
-                rowKey={(c: any) => c.login}
+                caption="成员提权申请"
+                rows={allRequests}
+                rowKey={(r: any) => r.id}
                 columns={[
-                  { key: 'login', label: 'GitHub', render: (c: any) => <span className="font-medium">@{c.login}</span> },
-                  { key: 'sources', label: '来源', render: (c: any) => <span className="text-[var(--ink-muted)]">{(c.sources || []).join(', ')}</span> },
+                  { key: 'login', label: '申请者', render: (r: any) => <span className="font-medium">@{r.login}</span> },
                   {
-                    key: 'approve',
+                    key: 'target',
+                    label: '等级变更',
+                    render: (r: any) => (
+                      <span className="mono text-[13px]">
+                        {r.current_tier} → <strong className="text-[#0071E3]">{r.requested_tier}</strong>
+                      </span>
+                    ),
+                  },
+                  { key: 'reason', label: '申请理由', render: (r: any) => <span className="text-[var(--ink-muted)]">{r.reason}</span> },
+                  {
+                    key: 'status',
+                    label: '状态',
+                    render: (r: any) => {
+                      const rm = getRequestStatusMeta(r.status);
+                      return (
+                        <span
+                          className="inline-flex px-2.5 py-0.5 rounded-full text-[12px] font-medium"
+                          style={{ background: rm.bg, color: rm.text }}
+                        >
+                          {rm.label}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: 'actions',
+                    label: '审批操作',
+                    align: 'right',
+                    render: (r: any) =>
+                      r.status === 'pending' ? (
+                        <div className="inline-flex items-center gap-2">
+                          <input
+                            type="text"
+                            className="mp-input h-8 w-40 text-[12px]"
+                            placeholder="审批备注（可选）"
+                            value={reviewNotes[r.id] || ''}
+                            onChange={(e) => setReviewNotes((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                          />
+                          <button
+                            type="button"
+                            className="mp-btn h-8 px-3"
+                            disabled={mcpMut.isPending}
+                            onClick={() =>
+                              mcpMut.mutate({
+                                action: 'approve_request',
+                                request_id: r.id,
+                                note: reviewNotes[r.id] || '',
+                              })
+                            }
+                          >
+                            批准
+                          </button>
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-danger h-8 px-3"
+                            disabled={mcpMut.isPending}
+                            onClick={() =>
+                              mcpMut.mutate({
+                                action: 'reject_request',
+                                request_id: r.id,
+                                note: reviewNotes[r.id] || '',
+                              })
+                            }
+                          >
+                            拒绝
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[12px] text-[var(--ink-muted)]">
+                          {r.reviewed_by ? `@${r.reviewed_by}` : ''}
+                          {r.review_note ? ` · ${r.review_note}` : ''}
+                        </span>
+                      ),
+                  },
+                ]}
+              />
+            </section>
+          )}
+
+          {/* 3. Unified Member & RBAC Allowlist */}
+          {accessQ.data && (
+            <section className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <h2 className="mp-title">成员与分级权限</h2>
+                <button
+                  type="button"
+                  className="mp-btn"
+                  disabled={accessMut.isPending}
+                  onClick={() => accessMut.mutate({ action: 'sync_candidates' })}
+                >
+                  <AppIcon name="refresh" /> 同步 GitHub 候选人
+                </button>
+              </div>
+
+              <form
+                className="flex flex-wrap items-center gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newLogin.trim()) return;
+                  accessMut.mutate({ action: 'set_tier', login: newLogin.trim(), tier: newTier, note: newNote.trim() });
+                  setNewLogin('');
+                  setNewNote('');
+                }}
+              >
+                <input
+                  type="text"
+                  className="mp-input w-56"
+                  placeholder="GitHub 用户名"
+                  value={newLogin}
+                  onChange={(e) => setNewLogin(e.target.value)}
+                />
+                <Select
+                  value={newTier}
+                  onChange={setNewTier}
+                  ariaLabel="成员权限等级"
+                  options={[
+                    { value: 'contributor', label: 'L1 · 贡献者' },
+                    { value: 'core', label: 'L2 · 核心协作者' },
+                    { value: 'maintainer', label: 'L3 · 视觉维护者' },
+                  ]}
+                />
+                <input
+                  type="text"
+                  className="mp-input w-56"
+                  placeholder="备注"
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                />
+                <button type="submit" className="mp-btn mp-btn-primary" disabled={accessMut.isPending}>
+                  添加 / 更新成员
+                </button>
+              </form>
+
+              <DataTable
+                caption="授权名单"
+                rows={accessQ.data.members || []}
+                rowKey={(m: any) => m.login}
+                emptyText="暂无额外授权成员（仅 Owner）"
+                columns={[
+                  { key: 'login', label: '成员', render: (m: any) => <span className="font-medium">@{m.login}</span> },
+                  {
+                    key: 'tier',
+                    label: '等级（可直调）',
+                    render: (m: any) => (
+                      <Select
+                        className="h-8 text-[13px] w-40"
+                        value={m.tier}
+                        onChange={(nextTier) =>
+                          accessMut.mutate({ action: 'set_tier', login: m.login, tier: nextTier, note: m.note || '' })
+                        }
+                        ariaLabel={`修改 @${m.login} 等级`}
+                        options={[
+                          { value: 'contributor', label: 'L1 · 贡献者' },
+                          { value: 'core', label: 'L2 · 核心协作者' },
+                          { value: 'maintainer', label: 'L3 · 视觉维护者' },
+                        ]}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'tokens',
+                    label: '活跃 MCP Token',
+                    render: (m: any) => (
+                      <span className="num text-[13px] text-[var(--ink-muted)]">
+                        {m.active_token_count ?? 0} 个
+                      </span>
+                    ),
+                  },
+                  { key: 'note', label: '备注', render: (m: any) => <span className="text-[var(--ink-muted)]">{m.note || '—'}</span> },
+                  {
+                    key: 'actions',
                     label: '',
                     align: 'right',
-                    render: (c: any) => (
-                      <div className="intent-actions inline-flex gap-2">
+                    render: (m: any) => (
+                      <div className="inline-flex items-center gap-2">
+                        {(m.active_token_count ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            className="mp-btn h-8 px-2.5 text-[12px]"
+                            onClick={() => mcpMut.mutate({ action: 'revoke_user_tokens', login: m.login })}
+                          >
+                            清空 Token
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="mp-btn h-8"
-                          onClick={() => accessMut.mutate({ action: 'set_tier', login: c.login, tier: 'contributor' })}
+                          className="mp-btn h-8 px-2.5 text-[12px]"
+                          onClick={() => accessMut.mutate({ action: 'remove', login: m.login })}
                         >
-                          批准 L1
+                          移除
                         </button>
                         <button
                           type="button"
-                          className="mp-btn h-8"
-                          onClick={() => accessMut.mutate({ action: 'set_tier', login: c.login, tier: 'core' })}
+                          className="mp-btn mp-btn-danger h-8 px-2.5 text-[12px]"
+                          onClick={() => accessMut.mutate({ action: 'block', login: m.login })}
                         >
-                          批准 L2
+                          拉黑
                         </button>
                       </div>
                     ),
                   },
                 ]}
               />
+
+              {(accessQ.data.candidates || []).length > 0 && (
+                <div className="space-y-4">
+                  <h3 className="text-[16px] font-semibold">GitHub 仓库候选人</h3>
+                  <DataTable
+                    caption="仓库候选人"
+                    rows={accessQ.data.candidates}
+                    rowKey={(c: any) => c.login}
+                    columns={[
+                      { key: 'login', label: 'GitHub', render: (c: any) => <span className="font-medium">@{c.login}</span> },
+                      {
+                        key: 'sources',
+                        label: '来源',
+                        render: (c: any) => <span className="text-[var(--ink-muted)]">{(c.sources || []).join(', ')}</span>,
+                      },
+                      {
+                        key: 'approve',
+                        label: '',
+                        align: 'right',
+                        render: (c: any) => (
+                          <div className="inline-flex gap-2">
+                            <button
+                              type="button"
+                              className="mp-btn h-8 px-2.5 text-[12px]"
+                              onClick={() => accessMut.mutate({ action: 'set_tier', login: c.login, tier: 'contributor' })}
+                            >
+                              批准 L1
+                            </button>
+                            <button
+                              type="button"
+                              className="mp-btn h-8 px-2.5 text-[12px]"
+                              onClick={() => accessMut.mutate({ action: 'set_tier', login: c.login, tier: 'core' })}
+                            >
+                              批准 L2
+                            </button>
+                            <button
+                              type="button"
+                              className="mp-btn h-8 px-2.5 text-[12px]"
+                              onClick={() => accessMut.mutate({ action: 'set_tier', login: c.login, tier: 'maintainer' })}
+                            >
+                              批准 L3
+                            </button>
+                          </div>
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+              )}
             </section>
           )}
-        </div>
-      )}
 
-      {section === 'mcp' && mcpQ.data && (
-        <div className="space-y-12">
+          {/* 4. Unified Full-Site MCP Token Governance */}
           <section className="space-y-4">
-            <h2 className="mp-title">提权申请</h2>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="mp-title">全站 MCP Token 权限管控 ({filteredTokens.length})</h2>
+                <p className="text-[13px] text-[var(--ink-muted)] mt-1">
+                  成员等级调整会实时收缩该成员 Token 可用范围；也可直接在此精细调整任意 Token 的 Scope、数据集白名单或暂停/吊销。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  type="text"
+                  className="mp-input h-9 w-48 text-[13px]"
+                  placeholder="筛选用户 / 标签 / ID"
+                  value={tokenSearch}
+                  onChange={(e) => setTokenSearch(e.target.value)}
+                />
+                <Select
+                  className="h-9 text-[13px] w-36"
+                  value={tokenStatusFilter}
+                  onChange={setTokenStatusFilter}
+                  ariaLabel="Token 状态筛选"
+                  options={[
+                    { value: 'active_or_paused', label: '有效与暂停' },
+                    { value: 'active', label: '仅生效中' },
+                    { value: 'disabled', label: '仅已暂停' },
+                    { value: 'expired', label: '仅已过期' },
+                    { value: 'revoked', label: '仅已吊销' },
+                    { value: 'all', label: '全部状态' },
+                  ]}
+                />
+                <label className="inline-flex items-center gap-1.5 text-[13px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="accent-[#0071E3]"
+                    checked={tokenWriteOnly}
+                    onChange={(e) => setTokenWriteOnly(e.target.checked)}
+                  />
+                  <span>含写权限</span>
+                </label>
+              </div>
+            </div>
+
             <DataTable
-              caption="提权申请"
-              rows={mcpQ.data.access_requests || []}
-              rowKey={(r: any) => r.id}
-              emptyText="暂无提权申请"
+              caption="全站 MCP Token"
+              rows={filteredTokens}
+              rowKey={(t: McpTokenInfo) => t.id}
+              emptyText="暂无符合条件的 MCP Token"
               columns={[
-                { key: 'login', label: '申请者', render: (r: any) => <span className="font-medium">@{r.login}</span> },
-                { key: 'target', label: '目标', render: (r: any) => <span>{r.current_tier} → {r.requested_tier}</span> },
-                { key: 'reason', label: '理由', render: (r: any) => <span className="text-[var(--ink-muted)]">{r.reason}</span> },
-                { key: 'status', label: '状态', render: (r: any) => <span>{r.status}</span> },
+                {
+                  key: 'user',
+                  label: '成员 / 标签',
+                  render: (t: McpTokenInfo) => (
+                    <div className="space-y-0.5">
+                      <div className="font-medium text-[#181818]">
+                        @{t.login} <span className="font-normal text-[var(--ink-muted)]">· {t.label}</span>
+                      </div>
+                      <div className="mono text-[12px] text-[var(--ink-muted)]">
+                        {t.id} · {t.prefix}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'status',
+                  label: '状态',
+                  render: (t: McpTokenInfo) => {
+                    const sm = getTokenStatusMeta(t);
+                    return (
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-medium"
+                        style={{ background: sm.bg, color: sm.text }}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ background: sm.dot }} />
+                        {sm.label}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'scopes',
+                  label: '权限与数据集',
+                  render: (t: McpTokenInfo) => (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap gap-1">
+                        {(t.scopes || []).map((s) => (
+                          <span
+                            key={s}
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              hasWriteScope([s])
+                                ? 'bg-[#FFFBEB] text-[#B45309]'
+                                : 'bg-[var(--surface)] text-[#181818]'
+                            }`}
+                          >
+                            {formatScopeLabel(s)}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-[12px] text-[var(--ink-muted)]">
+                        {t.allowed_datasets?.length ? `限定：${t.allowed_datasets.join(', ')}` : '数据集：全部'}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'usage',
+                  label: '调用与到期',
+                  render: (t: McpTokenInfo) => (
+                    <div className="text-[12px] text-[var(--ink-muted)] num space-y-0.5">
+                      <div>
+                        {t.call_count} 次{t.last_tool ? ` · ${t.last_tool}` : ''}
+                      </div>
+                      <div>{t.expires_at ? `到期 ${fmtEpoch(t.expires_at)}` : '长期有效'}</div>
+                    </div>
+                  ),
+                },
                 {
                   key: 'actions',
                   label: '',
                   align: 'right',
-                  render: (r: any) =>
-                    r.status === 'pending' ? (
-                      <div className="intent-actions inline-flex gap-2">
-                        <button
-                          type="button"
-                          className="mp-btn h-8"
-                          onClick={() => mcpMut.mutate({ action: 'approve_request', request_id: r.id })}
-                        >
-                          批准
-                        </button>
-                        <button
-                          type="button"
-                          className="mp-btn mp-btn-danger h-8"
-                          onClick={() => mcpMut.mutate({ action: 'reject_request', request_id: r.id })}
-                        >
-                          拒绝
-                        </button>
-                      </div>
-                    ) : null,
-                },
-              ]}
-            />
-          </section>
-
-          <section className="space-y-4">
-            <h2 className="mp-title">全站 MCP Token</h2>
-            <DataTable
-              caption="全站 Token"
-              rows={mcpQ.data.tokens || []}
-              rowKey={(t: any) => t.id}
-              columns={[
-                { key: 'login', label: '用户', render: (t: any) => <span className="font-medium">@{t.login}</span> },
-                { key: 'label', label: '标签', render: (t: any) => t.label },
-                { key: 'prefix', label: '前缀', render: (t: any) => <span className="mono text-[var(--ink-muted)]">{t.prefix}</span> },
-                { key: 'scopes', label: 'Scopes', render: (t: any) => <span className="mono">{(t.scopes || []).join(', ')}</span> },
-                {
-                  key: 'revoke',
-                  label: '',
-                  align: 'right',
-                  render: (t: any) =>
-                    !t.revoked_at ? (
-                      <div className="intent-actions inline-flex">
-                        <button
-                          type="button"
-                          className="mp-btn mp-btn-danger h-8"
-                          onClick={() => mcpMut.mutate({ action: 'revoke_token', token_id: t.id })}
-                        >
-                          吊销
-                        </button>
-                      </div>
+                  render: (t: McpTokenInfo) =>
+                    t.status === 'revoked' ? (
+                      <span className="text-[12px] text-[var(--ink-muted)]">
+                        {fmtEpoch(t.revoked_at)} 已吊销
+                      </span>
                     ) : (
-                      <span className="text-[var(--ink-muted)]">已吊销</span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="mp-btn h-8 px-2.5 text-[12px]"
+                          onClick={() => {
+                            setEditError('');
+                            setEditingToken(t);
+                          }}
+                        >
+                          调权
+                        </button>
+                        <button
+                          type="button"
+                          className="mp-btn h-8 px-2.5 text-[12px]"
+                          disabled={mcpMut.isPending || t.status === 'expired'}
+                          onClick={() =>
+                            mcpMut.mutate({ action: 'update_token', token_id: t.id, is_disabled: !t.is_disabled })
+                          }
+                        >
+                          {t.is_disabled ? '恢复' : '暂停'}
+                        </button>
+                        {confirmRevokeId === t.id ? (
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-danger h-8 px-2.5 text-[12px]"
+                            onClick={() => mcpMut.mutate({ action: 'revoke_token', token_id: t.id })}
+                          >
+                            确认吊销
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="mp-btn mp-btn-danger h-8 px-2.5 text-[12px]"
+                            onClick={() => setConfirmRevokeId(t.id)}
+                          >
+                            吊销
+                          </button>
+                        )}
+                      </div>
                     ),
                 },
               ]}
@@ -408,21 +863,40 @@ export function AdminPage() {
       {section === 'audit' && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <Select
-              value={auditCat}
-              onChange={setAuditCat}
-              ariaLabel="审计分类"
-              options={[
-                { value: '', label: '全部分类' },
-                { value: 'rbac', label: 'rbac' },
-                { value: 'mcp', label: 'mcp' },
-                { value: 'curation', label: 'curation' },
-                { value: 'annotation', label: 'annotation' },
-                { value: 'dataset', label: 'dataset' },
-                { value: 'system', label: 'system' },
-              ]}
-            />
-            <a href="/api/admin/audit?format=csv" className="mp-btn no-underline">
+            <div className="flex flex-wrap items-center gap-3">
+              <Select
+                value={auditCat}
+                onChange={setAuditCat}
+                ariaLabel="审计分类"
+                options={[
+                  { value: '', label: '全部分类' },
+                  { value: 'rbac', label: 'rbac · 权限管理' },
+                  { value: 'mcp', label: 'mcp · AI 与 Token' },
+                  { value: 'curation', label: 'curation · 清洗' },
+                  { value: 'annotation', label: 'annotation · 标注' },
+                  { value: 'dataset', label: 'dataset · 数据集' },
+                  { value: 'system', label: 'system · 系统运维' },
+                ]}
+              />
+              <Select
+                value={auditStatus}
+                onChange={setAuditStatus}
+                ariaLabel="审计结果状态"
+                options={[
+                  { value: '', label: '全部结果' },
+                  { value: 'ok', label: '仅成功' },
+                  { value: 'error', label: '仅失败' },
+                ]}
+              />
+              <input
+                type="text"
+                className="mp-input h-9 w-48 text-[13px]"
+                placeholder="按操作人筛选（如 @alice）"
+                value={auditActor}
+                onChange={(e) => setAuditActor(e.target.value)}
+              />
+            </div>
+            <a href={auditCsvHref} className="mp-btn no-underline">
               <AppIcon name="download" /> 导出 CSV
             </a>
           </div>
@@ -431,16 +905,43 @@ export function AdminPage() {
             caption="安全审计日志"
             rows={auditQ.data?.logs || []}
             rowKey={(l: any) => l.id}
+            emptyText="暂无符合条件的审计日志"
             columns={[
               { key: 'ts', label: '时间', render: (l: any) => <span className="num text-[var(--ink-muted)]">{fmtEpoch(l.ts)}</span> },
               { key: 'actor', label: '操作人', render: (l: any) => <span className="font-medium">@{l.actor}</span> },
               { key: 'cat', label: '分类', render: (l: any) => <span className="mono">{l.category}</span> },
               { key: 'act', label: '动作', render: (l: any) => <span className="mono">{l.action}</span> },
-              { key: 'target', label: '目标', render: (l: any) => <span className="mono text-[var(--ink-muted)]">{l.target}</span> },
+              { key: 'target', label: '目标', render: (l: any) => <span className="mono text-[var(--ink-muted)]">{l.target || '—'}</span> },
+              {
+                key: 'detail',
+                label: '详情 / 耗时',
+                render: (l: any) => <span className="mono text-[12px] text-[var(--ink-muted)]">{formatAuditDetail(l)}</span>,
+              },
             ]}
           />
         </div>
       )}
+
+      <McpTokenEditorModal
+        open={Boolean(editingToken)}
+        onClose={() => setEditingToken(null)}
+        token={editingToken}
+        scopes={mcpScopes}
+        datasets={mcpDatasets}
+        maxRank={editingToken ? memberRankByLogin[editingToken.login.toLowerCase()] ?? 1 : 4}
+        isPending={mcpMut.isPending}
+        errorMsg={editError}
+        onSubmit={(payload) => {
+          if (!editingToken) return;
+          mcpMut.mutate({
+            action: 'update_token',
+            token_id: editingToken.id,
+            label: payload.label,
+            scopes: payload.scopes,
+            allowed_datasets: payload.allowed_datasets,
+          });
+        }}
+      />
     </div>
   );
 }

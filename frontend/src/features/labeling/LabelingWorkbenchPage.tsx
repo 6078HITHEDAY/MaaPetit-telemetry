@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, api, fmtEpoch } from '../../api/client';
 import type { DatasetClassSpec, DatasetItem, MeResponse, SegPolygon, YoloBox } from '../../api/types';
 import { AppIcon } from '../../components/Icon';
@@ -113,12 +113,16 @@ function RailButton({
 
 export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
   const { datasetId = '' } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
   // Filters & active item
   const [statusFilter, setStatusFilter] = useState('');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(() => {
+    const raw = Number(searchParams.get('item'));
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  });
   const [pendingSwitchId, setPendingSwitchId] = useState<number | null>(null);
 
   // LabelImg mode & preferences
@@ -2040,6 +2044,24 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
           >
             <AppIcon name="arrowLeft" />
             <span className="hidden sm:inline">返回</span>
+          </button>
+
+          <button
+            type="button"
+            className="mp-btn h-8 px-2.5 shrink-0"
+            onClick={async () => {
+              if (isDirty && autoSave && activeItem && !lockedByOther) {
+                const ok = await saveDraftNow(false);
+                if (!ok) return;
+              } else if (activeItem) {
+                await releaseCurrentIfClean(activeItem.id);
+              }
+              navigate(`/datasets/${encodeURIComponent(datasetId)}/organize`);
+            }}
+            title="整理样本 Split / 批量审核与导出"
+          >
+            <AppIcon name="sliders" />
+            <span className="hidden sm:inline">整理与导出</span>
           </button>
 
           <span className="text-[15px] font-semibold text-[#181818] truncate">

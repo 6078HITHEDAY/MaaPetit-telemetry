@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { api, fmtNum } from '../../api/client';
+import { api, fmtNum, samplesExportUrl } from '../../api/client';
 import type { SampleItem } from '../../api/types';
 import { AppIcon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 import { Select } from '../../components/Select';
 
-export function CurationPage() {
+export function CurationPage({ embedded = false }: { embedded?: boolean }) {
   const [params, setParams] = useSearchParams();
   const mode = params.get('mode') === 'duplicates' ? 'duplicates' : 'queue';
 
@@ -123,24 +123,54 @@ export function CurationPage() {
   };
 
   const focusItem = focusIdx !== null ? items[focusIdx] : null;
+  const allCurrentSelected = items.length > 0 && items.every((it) => selectedTokens.includes(it.id));
+
+  const switchMode = (nextMode: 'queue' | 'duplicates') => {
+    const next = new URLSearchParams(params);
+    if (embedded && !next.get('tab')) next.set('tab', 'curation');
+    if (nextMode === 'duplicates') next.set('mode', 'duplicates');
+    else next.delete('mode');
+    setParams(next);
+  };
+
+  const sampleZipHref = samplesExportUrl({
+    format: 'zip',
+    triageStatus,
+    scene,
+    lighting,
+    tokens: selectedTokens.length > 0 ? selectedTokens : undefined,
+  });
+  const sampleCsvHref = samplesExportUrl({
+    format: 'csv',
+    triageStatus,
+    scene,
+    lighting,
+    tokens: selectedTokens.length > 0 ? selectedTokens : undefined,
+  });
 
   return (
-    <div className="space-y-12">
+    <div className={embedded ? 'space-y-8' : 'space-y-12'}>
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="mp-page-title">采样清洗</h1>
+        {!embedded ? (
+          <h1 className="mp-page-title">采样清洗</h1>
+        ) : (
+          <div className="text-[14px] text-[var(--ink-muted)]">
+            筛选脱敏视觉样本、一键保留/丢弃/聚类去重，或批量加入 YOLO / Seg 数据集并导出样本包。
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           <div className="mp-seg">
             <button
               type="button"
               className={mode === 'queue' ? 'active' : ''}
-              onClick={() => setParams({})}
+              onClick={() => switchMode('queue')}
             >
               清洗队列
             </button>
             <button
               type="button"
               className={mode === 'duplicates' ? 'active' : ''}
-              onClick={() => setParams({ mode: 'duplicates' })}
+              onClick={() => switchMode('duplicates')}
             >
               重复聚类
             </button>
@@ -163,6 +193,13 @@ export function CurationPage() {
               </button>
             </>
           )}
+          <a href={sampleZipHref} className="mp-btn no-underline">
+            <AppIcon name="download" />
+            <span>{selectedTokens.length > 0 ? `导出所选 ZIP (${selectedTokens.length})` : '导出样本 ZIP'}</span>
+          </a>
+          <a href={sampleCsvHref} className="mp-btn no-underline">
+            <span>导出清单 CSV</span>
+          </a>
         </div>
       </div>
 
@@ -214,9 +251,20 @@ export function CurationPage() {
             />
 
             {items.length > 0 && (
-              <button type="button" className="mp-btn" onClick={() => setFocusIdx(0)}>
-                键盘速审
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="mp-btn"
+                  onClick={() =>
+                    setSelectedTokens(allCurrentSelected ? [] : items.map((it) => it.id))
+                  }
+                >
+                  {allCurrentSelected ? '取消全选' : `全选本页 (${items.length})`}
+                </button>
+                <button type="button" className="mp-btn" onClick={() => setFocusIdx(0)}>
+                  键盘速审
+                </button>
+              </>
             )}
           </div>
 

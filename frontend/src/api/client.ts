@@ -4,7 +4,10 @@ import type {
   DatasetClassSpec,
   DatasetInfo,
   DatasetItem,
+  DatasetReleaseInfo,
   DiffResponse,
+  McpCallLog,
+  McpMetaResponse,
   McpTokenInfo,
   MeResponse,
   SampleItem,
@@ -180,21 +183,91 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ decision, note, client_session_id: clientSessionId }),
     }),
-  datasetReleases: (datasetId: string) =>
-    request<{ ok: boolean; releases: Array<Record<string, any>> }>(`/api/datasets/${encodeURIComponent(datasetId)}/releases`),
-  createDatasetRelease: (datasetId: string, versionTag: string) =>
-    request<{ ok: boolean; release: Record<string, any> }>(`/api/datasets/${encodeURIComponent(datasetId)}/releases`, {
+  batchDatasetItems: (
+    datasetId: string,
+    body: { item_ids: number[]; action: 'set_split' | 'approve' | 'reject' | 'reset_pending' | 'delete'; split?: string; note?: string },
+  ) =>
+    request<{
+      ok: boolean;
+      updated: number;
+      skipped: number;
+      status_counts: Record<string, number>;
+      split_counts: Record<string, number>;
+    }>(`/api/datasets/${encodeURIComponent(datasetId)}/items/batch`, {
       method: 'POST',
-      body: JSON.stringify({ version_tag: versionTag }),
+      body: JSON.stringify(body),
+    }),
+  autoSplitDataset: (
+    datasetId: string,
+    body: { train_ratio: number; val_ratio: number; test_ratio: number; seed?: number; status_filter?: string },
+  ) =>
+    request<{ ok: boolean; updated: number; split_counts: Record<string, number> }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/auto-split`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  allDatasetReleases: (datasetId = '') =>
+    request<{ ok: boolean; releases: DatasetReleaseInfo[] }>(
+      `/api/datasets/releases${datasetId ? `?dataset_id=${encodeURIComponent(datasetId)}` : ''}`,
+    ),
+  datasetReleases: (datasetId: string) =>
+    request<{ ok: boolean; releases: DatasetReleaseInfo[] }>(`/api/datasets/${encodeURIComponent(datasetId)}/releases`),
+  createDatasetRelease: (
+    datasetId: string,
+    versionOrBody:
+      | string
+      | { version_tag: string; export_format?: string; include_statuses?: string[]; splits?: string[] },
+  ) => {
+    const payload = typeof versionOrBody === 'string' ? { version_tag: versionOrBody } : versionOrBody;
+    return request<{ ok: boolean; release: DatasetReleaseInfo }>(
+      `/api/datasets/${encodeURIComponent(datasetId)}/releases`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  deleteDatasetRelease: (datasetId: string, releaseId: number) =>
+    request<{ ok: boolean }>(`/api/datasets/${encodeURIComponent(datasetId)}/releases/${releaseId}`, {
+      method: 'DELETE',
     }),
 
+  mcpMeta: () => request<McpMetaResponse>('/api/mcp/meta'),
   mcpTokens: () => request<{ ok: boolean; tokens: McpTokenInfo[] }>('/api/mcp/tokens'),
-  createMcpToken: (label: string, allowAnnotate: boolean) =>
+  createMcpToken: (body: {
+    label: string;
+    scopes?: string[];
+    allow_annotate?: boolean;
+    expires_in_days?: number | null;
+    allowed_datasets?: string[];
+  }) =>
     request<{ ok: boolean; token: McpTokenInfo & { token: string } }>('/api/mcp/tokens', {
       method: 'POST',
-      body: JSON.stringify({ label, allow_annotate: allowAnnotate }),
+      body: JSON.stringify(body),
     }),
-  revokeMcpToken: (tokenId: string) => request<{ ok: boolean }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' }),
+  updateMcpToken: (
+    tokenId: string,
+    body: {
+      label?: string;
+      scopes?: string[];
+      allowed_datasets?: string[];
+      is_disabled?: boolean;
+    },
+  ) =>
+    request<{ ok: boolean; token: McpTokenInfo }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  rotateMcpToken: (tokenId: string) =>
+    request<{ ok: boolean; token: McpTokenInfo & { token: string } }>(
+      `/api/mcp/tokens/${encodeURIComponent(tokenId)}/rotate`,
+      { method: 'POST' },
+    ),
+  revokeMcpToken: (tokenId: string) =>
+    request<{ ok: boolean }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' }),
+  mcpMyCalls: (tokenId = '', limit = 50) =>
+    request<{ ok: boolean; calls: McpCallLog[] }>(
+      `/api/mcp/calls?limit=${limit}${tokenId ? `&token_id=${encodeURIComponent(tokenId)}` : ''}`,
+    ),
   accessRequests: () => request<{ ok: boolean; requests: AccessRequestInfo[] }>('/api/access-requests'),
   submitAccessRequest: (requestedTier: string, reason: string) =>
     request<{ ok: boolean; request: AccessRequestInfo }>('/api/access-requests', {
@@ -218,8 +291,13 @@ export const api = {
   adminLocks: () => request<Record<string, any>>('/api/admin/annotations/locks'),
   adminForceUnlock: (itemId: number) =>
     request<Record<string, any>>('/api/admin/annotations/locks', { method: 'POST', body: JSON.stringify({ item_id: itemId }) }),
-  adminAudit: (category = '', limit = 100) =>
-    request<Record<string, any>>(`/api/admin/audit?limit=${limit}${category ? `&category=${encodeURIComponent(category)}` : ''}`),
+  adminAudit: (category = '', limit = 100, actor = '', status = '') => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (category) qs.set('category', category);
+    if (actor) qs.set('actor', actor);
+    if (status) qs.set('status', status);
+    return request<Record<string, any>>(`/api/admin/audit?${qs.toString()}`);
+  },
 };
 
 export function fmtPct(v: number | null | undefined, digits = 1): string {
@@ -235,4 +313,34 @@ export function fmtNum(v: number | null | undefined): string {
 export function fmtEpoch(ts: number): string {
   if (!ts) return '—';
   return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+export function fmtBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function datasetExportUrl(
+  datasetId: string,
+  opts: { format?: string; statuses?: string[]; splits?: string[] } = {},
+): string {
+  const qs = new URLSearchParams();
+  qs.set('format', opts.format || 'standard');
+  if (opts.statuses && opts.statuses.length > 0) qs.set('statuses', opts.statuses.join(','));
+  if (opts.splits && opts.splits.length > 0) qs.set('splits', opts.splits.join(','));
+  return `/api/datasets/${encodeURIComponent(datasetId)}/export?${qs.toString()}`;
+}
+
+export function samplesExportUrl(
+  opts: { format?: 'zip' | 'csv'; triageStatus?: string; scene?: string; lighting?: string; tokens?: string[] } = {},
+): string {
+  const qs = new URLSearchParams();
+  qs.set('format', opts.format || 'zip');
+  if (opts.triageStatus) qs.set('triage_status', opts.triageStatus);
+  if (opts.scene) qs.set('scene', opts.scene);
+  if (opts.lighting) qs.set('lighting', opts.lighting);
+  if (opts.tokens && opts.tokens.length > 0) qs.set('tokens', opts.tokens.join(','));
+  return `/api/samples/export?${qs.toString()}`;
 }

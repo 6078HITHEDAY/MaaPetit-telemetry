@@ -188,9 +188,27 @@ export interface DatasetInfo {
   classes_version?: number;
   total_items: number;
   status_counts: Record<string, number>;
+  split_counts?: Record<string, number>;
   zip_filename: string;
   zip_size_bytes: number;
   zip_sha256: string;
+  latest_release_id?: number | null;
+}
+
+export interface DatasetReleaseInfo {
+  id: number;
+  dataset_id: string;
+  dataset_name?: string;
+  task_type?: 'yolo' | 'seg';
+  version_tag: string;
+  item_count: number;
+  split_counts: Record<string, number>;
+  zip_filename: string;
+  zip_sha256: string;
+  zip_size_bytes: number;
+  status: string;
+  created_by: string;
+  created_at: number;
 }
 
 export interface YoloBox {
@@ -239,9 +257,66 @@ export interface McpTokenInfo {
   login: string;
   label: string;
   scopes: string[];
+  allowed_datasets: string[];
+  is_disabled: boolean;
+  call_count: number;
+  last_tool: string;
   created_at: number;
   last_used_at: number;
+  expires_at: number;
   revoked_at: number;
+  status: 'active' | 'disabled' | 'expired' | 'revoked';
+}
+
+export interface McpScopeSpec {
+  id: string;
+  label: string;
+  min_rank: number;
+  is_write: boolean;
+  description: string;
+  allowed?: boolean;
+}
+
+export interface McpToolSpec {
+  name: string;
+  description: string;
+  min_rank: number;
+  max_rank?: number | null;
+  required_scope: string;
+  is_write: boolean;
+  unlocked_by_tier: boolean;
+}
+
+export interface McpPolicy {
+  global_write_enabled: boolean;
+  max_active_tokens_per_user: number;
+  max_token_ttl_days: number;
+}
+
+export interface McpMetaResponse {
+  ok: boolean;
+  tier: TierKey;
+  tier_rank: number;
+  tier_code: string;
+  tier_label: string;
+  policy: McpPolicy;
+  scopes: McpScopeSpec[];
+  tools: McpToolSpec[];
+  datasets: Array<{ id: string; name: string; task_type: string }>;
+}
+
+export interface McpCallLog {
+  id: number;
+  ts: number;
+  actor: string;
+  target: string;
+  token_id: string;
+  detail: {
+    ok?: boolean;
+    duration_ms?: number;
+    token_id?: string;
+    args_keys?: string[];
+  };
 }
 
 export interface AccessRequestInfo {

@@ -5,7 +5,6 @@ import type { MeResponse } from '../api/types';
 import { CascadeMenu, type MenuLeafItem } from './CascadeMenu';
 import { AppIcon } from './Icon';
 import { Select } from './Select';
-import { McpModal } from '../features/mcp/McpModal';
 import { ProfileModal } from '../features/auth/ProfileModal';
 
 const DAY_OPTIONS = [1, 3, 7, 14, 30];
@@ -30,7 +29,6 @@ export function AppShell({
   const navigate = useNavigate();
   const location = useLocation();
   const [hiddenTopbar, setHiddenTopbar] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
   // JS scroll-direction fallback for browsers without container scroll-state
@@ -86,19 +84,22 @@ export function AppShell({
 
   const dataItems: MenuLeafItem[] = useMemo(() => {
     const out: MenuLeafItem[] = [];
+    if (p.datasets) {
+      out.push({ id: 'datasets', label: '数据集总览', icon: 'database', onSelect: () => navigate('/datasets') });
+    }
     if (p.samples || p.curate) {
       out.push({
         id: 'curation',
-        label: '采样清洗',
+        label: '采样清洗与入集',
         icon: 'filter',
         children: [
-          { id: 'curation-queue', label: '清洗队列', icon: 'filter', onSelect: () => navigate('/curation') },
-          { id: 'curation-dups', label: '重复图像聚类', icon: 'layers', onSelect: () => navigate('/curation?mode=duplicates') },
+          { id: 'curation-queue', label: '清洗队列', icon: 'filter', onSelect: () => navigate('/datasets?tab=curation') },
+          { id: 'curation-dups', label: '重复图像聚类', icon: 'layers', onSelect: () => navigate('/datasets?tab=curation&mode=duplicates') },
         ],
       });
     }
     if (p.datasets) {
-      out.push({ id: 'datasets', label: '数据集与打标', icon: 'database', onSelect: () => navigate('/datasets') });
+      out.push({ id: 'exports', label: '导出与版本快照', icon: 'download', onSelect: () => navigate('/datasets?tab=exports') });
     }
     return out;
   }, [navigate, p.curate, p.datasets, p.samples]);
@@ -106,16 +107,18 @@ export function AppShell({
   const adminItems: MenuLeafItem[] = useMemo(() => {
     if (!p.admin) return [];
     return [
-      { id: 'admin-access', label: '成员与白名单', icon: 'user', onSelect: () => navigate('/admin/access') },
-      { id: 'admin-mcp', label: 'MCP 与提权', icon: 'key', onSelect: () => navigate('/admin/mcp') },
+      { id: 'admin-access', label: '成员与权限', icon: 'user', onSelect: () => navigate('/admin/access') },
       {
         id: 'admin-ops',
-        label: '系统与数据集运维',
-        icon: 'sliders',
-        children: [
-          { id: 'admin-sync', label: '同步任务与健康', icon: 'refresh', onSelect: () => navigate('/admin/ops') },
-          { id: 'admin-locks', label: '标注锁与隔离区', icon: 'lock', onSelect: () => navigate('/admin/curation') },
-        ],
+        label: '同步与健康',
+        icon: 'refresh',
+        onSelect: () => navigate('/admin/ops'),
+      },
+      {
+        id: 'admin-locks',
+        label: '标注锁与隔离',
+        icon: 'lock',
+        onSelect: () => navigate('/admin/curation'),
       },
       { id: 'admin-audit', label: '安全审计', icon: 'shield', onSelect: () => navigate('/admin/audit') },
     ];
@@ -126,6 +129,7 @@ export function AppShell({
   const isDiagnostics = ['/errors', '/feedback', '/bundles'].includes(path);
   const isData = path.startsWith('/curation') || path.startsWith('/datasets');
   const isAdmin = path.startsWith('/admin');
+  const isMcp = path.startsWith('/mcp');
 
   const isLabeling = path.includes('/label');
 
@@ -193,8 +197,15 @@ export function AppShell({
               </>
             )}
 
-            <button type="button" className="mp-btn w-9 px-0 sm:w-auto sm:px-4 shrink-0" onClick={() => setMcpOpen(true)} aria-label="MCP">
-              <AppIcon name="key" />
+            <button
+              type="button"
+              className={`mp-btn w-9 px-0 sm:w-auto sm:px-4 shrink-0 ${
+                isMcp ? 'bg-[var(--accent-soft)] text-[#0071E3] border-[#0071E3]/30' : ''
+              }`}
+              onClick={() => navigate('/mcp')}
+              aria-label="MCP"
+            >
+              <AppIcon name="key" color={isMcp ? '#0071E3' : 'currentColor'} />
               <span className="hidden sm:inline">MCP</span>
             </button>
 
@@ -229,8 +240,9 @@ export function AppShell({
         <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/overview')}>总览</button>
         <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/features')}>功能</button>
         {p.errors && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/errors')}>异常</button>}
-        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/curation')}>清洗</button>}
-        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets')}>打标</button>}
+        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets')}>数据中心</button>}
+        {(p.samples || p.curate) && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets?tab=curation')}>清洗</button>}
+        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets?tab=exports')}>导出</button>}
         {p.admin && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/admin/access')}>管理</button>}
       </nav>
 
@@ -238,14 +250,13 @@ export function AppShell({
         <Outlet />
       </main>
 
-      <McpModal open={mcpOpen} onClose={() => setMcpOpen(false)} me={me} />
       <ProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         me={me}
         onOpenMcp={() => {
           setProfileOpen(false);
-          setMcpOpen(true);
+          navigate('/mcp');
         }}
       />
     </div>
