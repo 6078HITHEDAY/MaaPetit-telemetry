@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-maapetit_telemetry}
+      POSTGRES_USER: ${POSTGRES_USER:-maapetit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maapetit}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-maapetit} -d ${POSTGRES_DB:-maapetit_telemetry}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MP_HOST: 0.0.0.0
+      MP_PORT: 19426
+      MP_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-maapetit}:${POSTGRES_PASSWORD:-maapetit}@postgres:5432/${POSTGRES_DB:-maapetit_telemetry}
+      CONFIG_PATH: ${CONFIG_PATH:-/app/config.json}
+    ports:
+      - "127.0.0.1:19426:19426"
+    volumes:
+      - ./backend/config.example.json:/app/config.json:ro
+      - telemetry_storage:/var/lib/maapetit-telemetry
+
+volumes:
+  pg_data:
+  telemetry_storage:
