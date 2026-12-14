@@ -1,0 +1,256 @@
+"""Native v3 MCP Tool definitions (zero legacy compatibility).
+
+Designed specifically for AI coding & vision agents:
+- 4 unified telemetry, diagnostics, and platform access tools (L1+/L2+)
+- 8 first-class L3+ dataset curation, promotion, and AI labeling tools with human-in-the-loop guardrails
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+TOOL_DEFS: list[dict[str, Any]] = [
+    # ---- Platform & RBAC ----
+    {
+        "name": "platform_whoami",
+        "min_rank": 1,
+        "required_scope": "read",
+        "description": "Show your authenticated GitHub identity, live RBAC tier (L1/L2/L3/Owner), token scopes, unlocked permissions, and recent access upgrade requests.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "platform_request_access",
+        "min_rank": 1,
+        "max_rank": 2,
+        "required_scope": "read",
+        "description": "Submit a self-service upgrade request to 'core' (L2) or 'maintainer' (L3, required for dataset curation & AI labeling). Requires Owner approval.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["requested_tier", "reason"],
+            "properties": {
+                "requested_tier": {"type": "string", "enum": ["core", "maintainer"]},
+                "reason": {"type": "string"},
+            },
+        },
+    },
+    # ---- Telemetry & Diagnostics ----
+    {
+        "name": "telemetry_query",
+        "min_rank": 1,
+        "required_scope": "read",
+        "description": (
+            "Query official-release MaaPetit telemetry. "
+            "L1+ views: 'overview', 'features', 'env'. "
+            "L2+ views: 'action_detail' (requires action), 'panel' (requires panel_id), 'release_diff', 'failures'."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["view"],
+            "properties": {
+                "view": {
+                    "type": "string",
+                    "enum": ["overview", "features", "env", "action_detail", "panel", "release_diff", "failures"],
+                },
+                "days": {"type": "integer", "description": "Lookback window in days (1-30)."},
+                "version": {"type": "string", "description": "Optional exact official release filter."},
+                "category": {"type": "string", "description": "Optional category filter for 'features'."},
+                "action": {"type": "string", "description": "Action ID for 'action_detail' or 'failures'."},
+                "panel_id": {"type": "string", "enum": ["fishing", "tree_chopping", "subsystems"]},
+                "base_version": {"type": "string", "description": "Baseline version for 'release_diff'."},
+                "target_version": {"type": "string", "description": "Target version for 'release_diff'."},
+                "outcome": {"type": "string", "enum": ["exception", "failed", "all"]},
+                "limit": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "diagnostics_inspect",
+        "min_rank": 2,
+        "required_scope": "read",
+        "description": (
+            "Inspect privacy-sanitized diagnostics. "
+            "L2+ sources: 'errors', 'error_detail' (issue_id), 'logs', 'feedback_stats', 'feedback_list', 'feedback_detail' (ticket_id). "
+            "L3+ sources: 'bundles', 'bundle_detail' (bundle_name)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["source"],
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "enum": [
+                        "errors",
+                        "error_detail",
+                        "logs",
+                        "feedback_stats",
+                        "feedback_list",
+                        "feedback_detail",
+                        "bundles",
+                        "bundle_detail",
+                    ],
+                },
+                "status": {"type": "string"},
+                "issue_id": {"type": "string"},
+                "q": {"type": "string"},
+                "level": {"type": "string", "enum": ["", "fatal", "error", "warn", "warning", "info", "debug"]},
+                "trace_id": {"type": "string"},
+                "hours": {"type": "integer"},
+                "ticket_id": {"type": "string"},
+                "category": {"type": "string"},
+                "module": {"type": "string"},
+                "bundle_name": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+        },
+    },
+    # ---- L3+ Datasets & Curation / AI Labeling ----
+    {
+        "name": "dataset_overview",
+        "min_rank": 3,
+        "required_scope": "read",
+        "description": "List datasets (or inspect one dataset_id) with task_type, class schema, per-status/split item counts, and latest release metadata (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dataset_id": {"type": "string", "description": "Optional dataset ID to inspect in detail."},
+            },
+        },
+    },
+    {
+        "name": "dataset_export_url",
+        "min_rank": 3,
+        "required_scope": "read",
+        "description": "Generate an audited 10-minute signed download URL and curl command for a ready dataset release ZIP (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["dataset_id"],
+            "properties": {
+                "dataset_id": {"type": "string"},
+                "version_tag": {"type": "string", "description": "Optional specific release tag; defaults to latest ready release."},
+            },
+        },
+    },
+    {
+        "name": "curation_next_batch",
+        "min_rank": 3,
+        "required_scope": "read",
+        "description": "Fetch a batch of UID-masked raw samples for cleaning/triage with 10-minute signed image URLs, pHash metadata, and optional near-duplicate hints (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "triage_status": {"type": "string", "enum": ["pending", "keep", "discard", "quarantine", ""], "description": "Default 'pending'."},
+                "scene": {"type": "string"},
+                "lighting": {"type": "string"},
+                "limit": {"type": "integer", "description": "Max items (1-36, default 12)."},
+                "include_duplicates": {"type": "boolean", "description": "Include exact SHA-256 and pHash near-duplicate cluster hints."},
+            },
+        },
+    },
+    {
+        "name": "curation_triage",
+        "min_rank": 3,
+        "required_scope": "annotate",
+        "description": "Submit single or batch AI triage decisions ('keep', 'discard', 'quarantine') for raw samples. Requires 'annotate' token scope (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["items"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "required": ["sample_token", "status"],
+                        "properties": {
+                            "sample_token": {"type": "string"},
+                            "status": {"type": "string", "enum": ["keep", "discard", "quarantine"]},
+                            "note": {"type": "string"},
+                            "confidence": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+    {
+        "name": "dataset_promote_samples",
+        "min_rank": 3,
+        "required_scope": "annotate",
+        "description": "Promote curated 'keep' raw samples into a target dataset and split ('train', 'val', 'test', 'val_corners'). Requires 'annotate' token scope (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["dataset_id", "sample_tokens"],
+            "properties": {
+                "dataset_id": {"type": "string"},
+                "sample_tokens": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100},
+                "split": {"type": "string", "enum": ["train", "val", "test", "val_corners"], "description": "Default 'train'."},
+            },
+        },
+    },
+    {
+        "name": "labeling_next_batch",
+        "min_rank": 3,
+        "required_scope": "read",
+        "description": "Fetch dataset items needing labeling with dataset task_type, class schema, 10-minute signed image/mask URLs, existing labels, and lock state (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["dataset_id"],
+            "properties": {
+                "dataset_id": {"type": "string"},
+                "status": {"type": "string", "description": "Default 'pending'."},
+                "split": {"type": "string"},
+                "limit": {"type": "integer", "description": "Max items (1-30, default 10)."},
+            },
+        },
+    },
+    {
+        "name": "labeling_lock",
+        "min_rank": 3,
+        "required_scope": "annotate",
+        "description": "Acquire ('claim') or release ('release') exclusive lease locks on dataset items before/after AI labeling. Requires 'annotate' token scope (L3+).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["action", "item_ids"],
+            "properties": {
+                "action": {"type": "string", "enum": ["claim", "release"]},
+                "item_ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 30},
+            },
+        },
+    },
+    {
+        "name": "labeling_submit",
+        "min_rank": 3,
+        "required_scope": "annotate",
+        "description": (
+            "Submit single or batch AI annotations (YOLO boxes or segmentation polygons, auto-rasterizing PNG masks). "
+            "Guardrail: always sets item status to 'in_review' or 'ai_draft'—NEVER 'approved'. Requires 'annotate' scope (L3+)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["submissions"],
+            "properties": {
+                "submissions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "items": {
+                        "type": "object",
+                        "required": ["item_id"],
+                        "properties": {
+                            "item_id": {"type": "integer"},
+                            "boxes": {"type": "array", "items": {"type": "object"}},
+                            "polygons": {"type": "array", "items": {"type": "object"}},
+                            "model_hint": {"type": "string"},
+                            "confidence": {"type": "number"},
+                            "note": {"type": "string"},
+                            "as_draft": {"type": "boolean"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+]
+
+TOOL_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOL_DEFS}

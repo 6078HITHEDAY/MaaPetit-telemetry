@@ -1,0 +1,271 @@
+"""Tests for native v3 Streamable HTTP MCP toolset across tiers & AI curation/labeling workflow."""
+
+from __future__ import annotations
+
+import io
+import json
+
+from PIL import Image
+import pytest
+
+
+def _png_bytes() -> bytes:
+    img = Image.new("RGB", (64, 64), (10, 80, 160))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+async def _mcp_call(client, token: str, method: str, params: dict | None = None, req_id: int = 1):
+    return await client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
+    client = test_env["client"]
+    settings = test_env["settings"]
+    cookie_for = test_env["cookie_for"]
+
+    l1_cookies = cookie_for("carol_contrib", "contributor")
+    l2_cookies = cookie_for("bob_core", "core")
+    l3_cookies = cookie_for("alice_maint", "maintainer")
+    owner_cookies = cookie_for("architect9331", "owner")
+
+    # Seed telemetry + sample + datasets (YOLO & Seg)
+    (settings.telemetry_dir / "20261214.jsonl").write_text(
+        json.dumps({
+            "ts": "20261214T10:00:00Z".replace("20261214", "2026-12-14"),
+            "kind": "task_summary",
+            "version": "0.2.6-beta.5",
+            "client": "raw-client-1",
+            "data": {"action": "maapetit.fishing", "outcome": "completed", "duration_s": 50},
+        }),
+        encoding="utf-8",
+    )
+    await client.post("/api/admin/sync", json={"target": "telemetry"}, cookies=owner_cookies)
+
+    sdir = settings.samples_dir / "startup_ocean" / "day_bright"
+    sdir.mkdir(parents=True)
+    (sdir / "20261214-080000_v0.2.6-beta.5_aabbccddeeff_998877665544.png").write_bytes(_png_bytes())
+    (sdir / "20261214-080001_v0.2.6-beta.5_aabbccddeeff_998877665545.png").write_bytes(_png_bytes())
+    await client.post("/api/admin/sync", json={"target": "samples"}, cookies=owner_cookies)
+
+    samples = (await client.get("/api/samples", cookies=l3_cookies)).json()["items"]
+    stok_yolo, stok_seg = samples[0]["id"], samples[1]["id"]
+
+    await client.post(
+        "/api/datasets",
+        json={
+            "id": "ai_det_v1",
+            "name": "AI Det",
+            "task_type": "yolo",
+            "classes": [{"id": 0, "name": "bobber", "label": "浮漂", "color": [255, 0, 0, 200]}],
+        },
+        cookies=l3_cookies,
+    )
+    await client.post(
+        "/api/datasets",
+        json={
+            "id": "ai_seg_v1",
+            "name": "AI Seg",
+            "task_type": "seg",
+            "classes": [{"id": 1, "name": "water", "label": "海面", "color": [0, 128, 255, 160]}],
+        },
+        cookies=l3_cookies,
+    )
+
+    # Issue tokens across tiers & scopes
+    tok_l1 = (await client.post("/api/mcp/tokens", json={"label": "L1", "allow_annotate": True}, cookies=l1_cookies)).json()["token"]["token"]
+    tok_l2 = (await client.post("/api/mcp/tokens", json={"label": "L2", "allow_annotate": False}, cookies=l2_cookies)).json()["token"]["token"]
+    tok_l3_ro = (await client.post("/api/mcp/tokens", json={"label": "L3 RO", "allow_annotate": False}, cookies=l3_cookies)).json()["token"]["token"]
+    tok_l3_rw = (await client.post("/api/mcp/tokens", json={"label": "L3 AI", "allow_annotate": True}, cookies=l3_cookies)).json()["token"]["token"]
+
+    # Legacy tools must NOT exist
+    l3_rw_tools = {t["name"] for t in (await _mcp_call(client, tok_l3_rw, "tools/list")).json()["result"]["tools"]}
+    assert "telemetry_overview" not in l3_rw_tools
+    assert "samples_list" not in l3_rw_tools
+    assert "annotations_submit" not in l3_rw_tools
+    assert l3_rw_tools == {
+        "platform_whoami",
+        "telemetry_query",
+        "diagnostics_inspect",
+        "dataset_overview",
+        "dataset_export_url",
+        "curation_next_batch",
+        "curation_triage",
+        "dataset_promote_samples",
+        "labeling_next_batch",
+        "labeling_lock",
+        "labeling_submit",
+    }
+
+    r_legacy = (await _mcp_call(client, tok_l3_rw, "tools/call", {"name": "telemetry_overview", "arguments": {}})).json()
+    assert r_legacy["result"]["isError"] is True
+    assert "unknown_tool" in r_legacy["result"]["content"][0]["text"]
+
+    # L1 tools & tier gating inside telemetry_query
+    l1_tools = {t["name"] for t in (await _mcp_call(client, tok_l1, "tools/list")).json()["result"]["tools"]}
+    assert l1_tools == {"platform_whoami", "platform_request_access", "telemetry_query"}
+    r_l1_ov = (await _mcp_call(client, tok_l1, "tools/call", {"name": "telemetry_query", "arguments": {"view": "overview"}})).json()
+    assert r_l1_ov["result"]["isError"] is False
+    r_l1_diff = (await _mcp_call(client, tok_l1, "tools/call", {"name": "telemetry_query", "arguments": {"view": "release_diff"}})).json()
+    assert r_l1_diff["result"]["isError"] is True
+    assert "insufficient_tier" in r_l1_diff["result"]["content"][0]["text"]
+
+    # L2 diagnostics_inspect works for errors, blocked from L3 bundles
+    r_l2_err = (await _mcp_call(client, tok_l2, "tools/call", {"name": "diagnostics_inspect", "arguments": {"source": "errors"}})).json()
+    assert r_l2_err["result"]["isError"] is False
+    r_l2_bnd = (await _mcp_call(client, tok_l2, "tools/call", {"name": "diagnostics_inspect", "arguments": {"source": "bundles"}})).json()
+    assert r_l2_bnd["result"]["isError"] is True
+    assert "insufficient_tier" in r_l2_bnd["result"]["content"][0]["text"]
+
+    # L3 read-only token cannot call annotate-scoped tools
+    l3_ro_tools = {t["name"] for t in (await _mcp_call(client, tok_l3_ro, "tools/list")).json()["result"]["tools"]}
+    assert "labeling_next_batch" in l3_ro_tools
+    assert "labeling_submit" not in l3_ro_tools
+    r_ro_tri = (
+        await _mcp_call(
+            client,
+            tok_l3_ro,
+            "tools/call",
+            {"name": "curation_triage", "arguments": {"items": [{"sample_token": stok_yolo, "status": "keep"}]}},
+        )
+    ).json()
+    assert r_ro_tri["result"]["isError"] is True
+    assert "insufficient_token_scope" in r_ro_tri["result"]["content"][0]["text"]
+
+    # Full L3 AI curation -> promote -> claim -> YOLO & Seg labeling workflow
+    r_cq = (await _mcp_call(client, tok_l3_rw, "tools/call", {"name": "curation_next_batch", "arguments": {"include_duplicates": True}})).json()
+    cq_data = json.loads(r_cq["result"]["content"][0]["text"])
+    assert len(cq_data["items"]) == 2
+    assert len(cq_data["duplicates"]["exact_duplicate_groups"]) == 1
+    sig_url = cq_data["items"][0]["signed_url"].replace("https://telemetry.maapetit.com", "")
+    assert (await client.get(sig_url)).status_code == 200
+
+    # Batch triage both samples as keep
+    r_tri = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {
+                "name": "curation_triage",
+                "arguments": {
+                    "items": [
+                        {"sample_token": stok_yolo, "status": "keep", "note": "clear", "confidence": 0.95},
+                        {"sample_token": stok_seg, "status": "keep", "note": "clear", "confidence": 0.94},
+                    ]
+                },
+            },
+        )
+    ).json()
+    assert r_tri["result"]["isError"] is False
+    assert json.loads(r_tri["result"]["content"][0]["text"])["updated"] == 2
+
+    # Promote samples into YOLO & Seg datasets via MCP
+    assert (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {"name": "dataset_promote_samples", "arguments": {"dataset_id": "ai_det_v1", "sample_tokens": [stok_yolo], "split": "train"}},
+        )
+    ).json()["result"]["isError"] is False
+    assert (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {"name": "dataset_promote_samples", "arguments": {"dataset_id": "ai_seg_v1", "sample_tokens": [stok_seg], "split": "train"}},
+        )
+    ).json()["result"]["isError"] is False
+
+    # Fetch labeling batches
+    aq_yolo = json.loads(
+        (await _mcp_call(client, tok_l3_rw, "tools/call", {"name": "labeling_next_batch", "arguments": {"dataset_id": "ai_det_v1"}})).json()[
+            "result"
+        ]["content"][0]["text"]
+    )
+    aq_seg = json.loads(
+        (await _mcp_call(client, tok_l3_rw, "tools/call", {"name": "labeling_next_batch", "arguments": {"dataset_id": "ai_seg_v1"}})).json()[
+            "result"
+        ]["content"][0]["text"]
+    )
+    yolo_id = aq_yolo["items"][0]["id"]
+    seg_id = aq_seg["items"][0]["id"]
+    assert "/api/mcp/download?sig=" in aq_yolo["items"][0]["signed_image_url"]
+
+    # Claim locks
+    r_lock = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {"name": "labeling_lock", "arguments": {"action": "claim", "item_ids": [yolo_id, seg_id]}},
+        )
+    ).json()
+    assert r_lock["result"]["isError"] is False
+    assert json.loads(r_lock["result"]["content"][0]["text"])["succeeded"] == 2
+
+    # Submit YOLO box & Seg polygon (verifying in_review guardrail & PNG mask generation)
+    r_sub_y = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {
+                "name": "labeling_submit",
+                "arguments": {
+                    "submissions": [
+                        {
+                            "item_id": yolo_id,
+                            "boxes": [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.25, "h": 0.25, "conf": 0.91}],
+                            "model_hint": "gemini-vision",
+                            "confidence": 0.91,
+                        }
+                    ]
+                },
+            },
+        )
+    ).json()
+    assert r_sub_y["result"]["isError"] is False
+    y_res = json.loads(r_sub_y["result"]["content"][0]["text"])
+    assert y_res["results"][0]["item"]["status"] == "in_review"
+    assert y_res["results"][0]["item"]["annotation_source"] == "ai_mcp"
+
+    r_sub_s = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {
+                "name": "labeling_submit",
+                "arguments": {
+                    "submissions": [
+                        {
+                            "item_id": seg_id,
+                            "polygons": [{"cls": 1, "points": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "conf": 0.88}],
+                            "model_hint": "sam-agent",
+                            "as_draft": True,
+                        }
+                    ]
+                },
+            },
+        )
+    ).json()
+    assert r_sub_s["result"]["isError"] is False
+    s_res = json.loads(r_sub_s["result"]["content"][0]["text"])
+    assert s_res["results"][0]["item"]["status"] == "ai_draft"
+    assert s_res["results"][0]["item"]["mask_token"]
+
+    # dataset_overview reflects updated counts
+    ov_res = json.loads(
+        (await _mcp_call(client, tok_l3_rw, "tools/call", {"name": "dataset_overview", "arguments": {"dataset_id": "ai_det_v1"}})).json()[
+            "result"
+        ]["content"][0]["text"]
+    )
+    assert ov_res["datasets"][0]["status_counts"]["in_review"] == 1
