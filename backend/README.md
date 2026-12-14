@@ -1,37 +1,41 @@
-# MaaPetit Telemetry v3 Backend
+# MaaPetit Telemetry v3 后端服务
 
-FastAPI + SQLAlchemy 2.0 (async) + Alembic + PostgreSQL 16 backend with:
-- GitHub OAuth 2.0 authentication (with relay & multi-IP failover) and strict 4-tier RBAC (`L1 contributor` / `L2 core` / `L3 maintainer` / `Owner`).
-- Incremental JSONL telemetry ingestion into PostgreSQL with anonymized client hashes and official-release filtering.
-- Sanitized GlitchTip issues/logs proxy, Feedback portal bridge, and path-jailed Failure ZIP bundle inspector.
-- Online dataset curation (SHA-256 + dHash near-duplicate detection, triage, quarantine purge) and collaborative annotation (`yolo` boxes + `seg` polygons rasterized to single-channel PNG masks, exclusive lease locks, version history/rollback, human review, and ZIP snapshot releases).
-- Native v3 Streamable HTTP MCP (`/mcp`, JSON-RPC 2.0) with 12 purpose-built tools for AI agents:
-  - **Platform & Telemetry**: `platform_whoami`, `platform_request_access`, `telemetry_query` (`overview`/`features`/`env`/`action_detail`/`panel`/`release_diff`/`failures`), `diagnostics_inspect` (`errors`/`error_detail`/`logs`/`feedback_*`/`bundles`/`bundle_detail`).
-  - **L3+ AI Curation & Labeling**: `dataset_overview`, `dataset_export_url`, `curation_next_batch`, `curation_triage` (`annotate` scope), `dataset_promote_samples` (`annotate` scope), `labeling_next_batch`, `labeling_lock` (`annotate` scope), `labeling_submit` (`annotate` scope; always writes `in_review` or `ai_draft`, never `approved`).
+> **注意**：本后端服务尚处于快速重构期，生产高并发锁竞争与异常边界仍在持续完善与修 Bug 中。
 
-## Setup & Commands
+基于 FastAPI + SQLAlchemy 2.0（异步）+ Alembic + PostgreSQL 16（兼容 SQLite 测试）：
+
+- **认证与权限**：GitHub OAuth 2.0（支持中继代理与多 IP 故障转移）与显式 4 级 RBAC（`L1 contributor` / `L2 core` / `L3 maintainer` / `Owner`）。
+- **遥测与诊断**：增量 JSONL 遥测入库、匿名客户端哈希、正式版过滤、GlitchTip 脱敏代理、反馈看板桥接与诊断包检索。
+- **数据整理与协同标注**：采样去重聚类与清洗导出（ZIP/CSV）、数据集批量 Split 整理与自动划分、并发独占锁（180s 租约 + 会话级隔离）、`base_version` 乐观锁防覆盖、YOLO 框与 Seg 多边形（自动栅格化版本化 PNG 掩码）、多格式导出（标准包 / YOLO-Seg / COCO JSON / 仅标注）与正式快照。
+- **远程 Streamable HTTP MCP（`/mcp`，JSON-RPC 2.0）**：支持 5 组细粒度 Scope（`telemetry:read`、`diagnostics:read`、`dataset:read`、`curation:write`、`labeling:write`）、Token 有效期与暂停/轮换、限定数据集白名单以及 Owner 全局 AI 写入熔断开关。
+
+## 常用命令
 
 ```bash
 cd backend
 uv sync --python 3.12 --extra dev
 ```
 
-### Run PostgreSQL + Backend via Compose
+### 运行 PostgreSQL + 后端
+
 ```bash
 docker compose up -d postgres
 uv run --python 3.12 alembic upgrade head
 uv run --python 3.12 uvicorn app.main:app --host 127.0.0.1 --port 19426 --reload
 ```
 
-### Migrate Legacy v2 Data
+### 从旧版 v2 迁移数据
+
 ```bash
 uv run --python 3.12 python -m scripts.migrate_legacy --config ../config.json
 ```
 
-### Run Tests
+### 运行测试
+
 ```bash
 uv run --python 3.12 pytest -v
 ```
 
-### OpenAPI Docs
-Once running, inspect `/docs` (Swagger UI) or `/redoc`.
+### 接口文档
+
+服务启动后可访问 `/docs`（Swagger UI）或 `/redoc`。
