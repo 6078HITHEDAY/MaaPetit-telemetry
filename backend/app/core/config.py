@@ -1,0 +1,99 @@
+"""Application configuration supporting JSON config file + MP_* env overrides."""
+
+from __future__ import annotations
+
+import json
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class FeedbackConfig(BaseModel):
+    base_url: str = ""
+    admin_token: str = ""
+    config_path: str = ""
+    mock_file: str = ""
+
+
+class GlitchTipConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 8400
+    host_header: str = ""
+    org: str = ""
+    project_id: int = 1
+    token: str = ""
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="MP_",
+        env_nested_delimiter="__",
+        extra="ignore",
+    )
+
+    host: str = "127.0.0.1"
+    port: int = 19426
+    public_origin: str = "http://127.0.0.1:19426"
+    database_url: str = "postgresql+asyncpg://maapetit:maapetit@127.0.0.1:5432/maapetit_telemetry"
+    repo: str = "architect9331/MaaPetit"
+    owner_logins: list[str] = Field(default_factory=lambda: ["architect9331"])
+    extra_allowed_logins: list[str] = Field(default_factory=list)
+
+    session_secret: str = "dev-insecure-session-secret-change-in-prod"
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_api_token: str = ""
+    github_relay_url: str = ""
+    github_relay_token: str = ""
+
+    telemetry_dir: Path = Path("/var/lib/maapetit-telemetry/telemetry")
+    samples_dir: Path = Path("/var/lib/maapetit-telemetry/coastal-samples")
+    bundles_dir: Path = Path("/var/lib/maapetit-telemetry/files")
+    datasets_dir: Path = Path("/var/lib/maapetit-telemetry/datasets")
+    data_dir: Path = Path("/var/lib/maapetit-telemetry/state")
+
+    feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
+    glitchtip: GlitchTipConfig = Field(default_factory=GlitchTipConfig)
+
+    dev_bypass_login: str = ""
+    dev_bypass_tier: str = "owner"
+    enable_network_sync: bool = True
+    annotation_lock_ttl_seconds: int = 180
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://127.0.0.1:5178", "http://localhost:5178"])
+
+    @property
+    def normalized_owners(self) -> set[str]:
+        return {str(x).strip().lower() for x in self.owner_logins if str(x).strip()}
+
+    @property
+    def normalized_origin(self) -> str:
+        return self.public_origin.rstrip("/")
+
+
+def load_settings(config_path: str | Path | None = None) -> Settings:
+    """Load settings from optional JSON config file, overridden by MP_* environment variables."""
+    cfg_file = config_path or os.environ.get("CONFIG_PATH", "")
+    file_data: dict[str, Any] = {}
+    if cfg_file:
+        p = Path(cfg_file)
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                file_data = raw
+
+    # Explicit MP_* environment variables win over JSON file values.
+    env_overrides = Settings()
+    env_set = env_overrides.model_fields_set
+    merged = dict(file_data)
+    for field_name in env_set:
+        merged[field_name] = getattr(env_overrides, field_name)
+    return Settings(**merged)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return load_settings()

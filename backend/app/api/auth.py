@@ -1,0 +1,142 @@
+"""GitHub OAuth 2.0 authentication and `/api/me` endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_db
+from app.services.auth_service import (
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    STATE_COOKIE,
+    get_optional_user,
+    issue_session_token,
+    record_audit,
+    resolve_user_access,
+    upsert_github_user,
+)
+from app.services.github_service import STATE_TTL_SECONDS, GitHubService
+
+router = APIRouter(tags=["auth"])
+
+
+def _get_github_service(request: Request, settings: Settings = Depends(get_settings)) -> GitHubService:
+    client = getattr(request.app.state, "http_client", None)
+    return GitHubService(settings, http_client=client)
+
+
+@router.get("/auth/github/login")
+@router.get("/auth/login")
+async def auth_github_login(
+    gh: GitHubService = Depends(_get_github_service),
+) -> RedirectResponse:
+    if not gh.oauth_configured:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="github_oauth_not_configured")
+    auth_url, state_tok = gh.build_oauth_start()
+    resp = RedirectResponse(url=auth_url, status_code=302)
+    secure = gh.settings.normalized_origin.startswith("https://")
+    resp.set_cookie(
+        key=STATE_COOKIE,
+        value=state_tok,
+        max_age=STATE_TTL_SECONDS,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+    )
+    return resp
+
+
+@router.get("/auth/github/callback")
+async def auth_github_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    gh: GitHubService = Depends(_get_github_service),
+) -> Response:
+    if not gh.oauth_configured:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="github_oauth_not_configured")
+    cookie_state = request.cookies.get(STATE_COOKIE, "")
+    if not code or not gh.verify_oauth_state(cookie_state, state):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_oauth_state")
+
+    try:
+        profile = await gh.exchange_code_for_user(code)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"github_oauth_failed:{exc}") from exc
+
+    login = str(profile["login"]).lower()
+    await upsert_github_user(db, profile)
+    ok, reason_or_tier = await resolve_user_access(db, settings, login)
+    secure = settings.normalized_origin.startswith("https://")
+
+    if not ok:
+        await record_audit(
+            db,
+            actor=login,
+            actor_tier="",
+            category="rbac",
+            action="login_denied",
+            target=login,
+            detail={"reason": reason_or_tier},
+            commit=True,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"ok": False, "error": reason_or_tier, "login": login},
+        )
+
+    session_tok = issue_session_token(settings, profile, reason_or_tier)
+    await record_audit(
+        db,
+        actor=login,
+        actor_tier=reason_or_tier,
+        category="rbac",
+        action="login_success",
+        target=login,
+        detail={"tier": reason_or_tier},
+        commit=True,
+    )
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.delete_cookie(STATE_COOKIE, path="/")
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=session_tok,
+        max_age=SESSION_TTL_SECONDS,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+    )
+    return resp
+
+
+@router.post("/auth/logout")
+@router.get("/auth/logout")
+async def auth_logout(settings: Settings = Depends(get_settings)) -> JSONResponse:
+    secure = settings.normalized_origin.startswith("https://")
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE, path="/", secure=secure, samesite="lax")
+    resp.delete_cookie(STATE_COOKIE, path="/", secure=secure, samesite="lax")
+    return resp
+
+
+@router.get("/api/me")
+async def api_me(
+    user: dict[str, Any] | None = Depends(get_optional_user),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
+    return {
+        "authenticated": True,
+        "public_origin": settings.normalized_origin,
+        **user,
+    }

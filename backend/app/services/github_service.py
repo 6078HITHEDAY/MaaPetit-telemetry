@@ -1,0 +1,362 @@
+"""Async GitHub OAuth 2.0, repo candidate sync, and official release registry."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import secrets
+import time
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.security import sign_token, verify_token
+from app.db.base import utcnow
+from app.db.models import GitHubCandidate, OfficialRelease
+
+GITHUB_WEB_FALLBACK_IPS: tuple[str, ...] = (
+    "140.82.112.4",
+    "140.82.113.4",
+    "140.82.114.4",
+    "140.82.116.4",
+    "140.82.121.4",
+    "20.27.177.113",
+)
+GITHUB_API_FALLBACK_IPS: tuple[str, ...] = (
+    "140.82.112.6",
+    "140.82.113.6",
+    "140.82.114.6",
+    "140.82.116.6",
+    "140.82.121.6",
+)
+
+SEED_OFFICIAL_RELEASES: tuple[str, ...] = (
+    "0.2.6-beta.5",
+    "0.2.6-beta.4",
+    "0.2.6-beta.3",
+    "0.2.6-beta.2",
+    "0.2.6-beta.1",
+    "0.2.5",
+    "0.2.5-beta.1",
+    "0.2.4",
+    "0.2.3",
+    "0.2.2",
+    "0.2.1",
+    "0.2.0",
+    "0.1.19-beta.1",
+    "0.1.18",
+    "0.1.17",
+    "0.1.17-beta.1",
+    "0.1.16",
+    "0.1.15",
+    "0.1.14",
+    "0.1.13",
+    "0.1.12",
+    "0.1.11",
+    "0.1.10",
+    "0.1.9",
+    "0.1.8",
+    "0.1.7",
+    "0.1.6",
+    "0.1.5",
+    "0.1.4",
+    "0.1.3",
+    "0.1.2",
+    "0.1.1",
+    "0.1.0",
+)
+
+STATE_TTL_SECONDS = 600
+
+
+def normalize_version(version: str) -> str:
+    return str(version or "").strip().lstrip("vV")
+
+
+class GitHubService:
+    """Async GitHub integration with relay & multi-IP resilience."""
+
+    def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self._http_client = http_client
+
+    @property
+    def oauth_configured(self) -> bool:
+        return bool(self.settings.github_client_id.strip() and self.settings.github_client_secret.strip())
+
+    @property
+    def callback_url(self) -> str:
+        return f"{self.settings.normalized_origin}/auth/github/callback"
+
+    def build_oauth_start(self) -> tuple[str, str]:
+        nonce = secrets.token_hex(16)
+        state_tok = sign_token(
+            self.settings.session_secret,
+            {"nonce": nonce, "exp": int(time.time()) + STATE_TTL_SECONDS},
+        )
+        qs = urlencode({
+            "client_id": self.settings.github_client_id.strip(),
+            "redirect_uri": self.callback_url,
+            "scope": "read:user",
+            "state": state_tok,
+        })
+        return f"https://github.com/login/oauth/authorize?{qs}", state_tok
+
+    def verify_oauth_state(self, cookie_state: str, state_param: str) -> bool:
+        if not state_param or not cookie_state:
+            return False
+        import hmac
+
+        if not hmac.compare_digest(cookie_state, state_param):
+            return False
+        return verify_token(self.settings.session_secret, state_param) is not None
+
+    async def _request_json(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        data: dict[str, str] | None = None,
+        timeout: float = 8.0,
+    ) -> Any:
+        req_headers = {
+            "Accept": "application/json",
+            "User-Agent": "MaaPetit-Telemetry-Dashboard/3.0",
+        }
+        if headers:
+            req_headers.update(headers)
+
+        relay_url = self.settings.github_relay_url.strip().rstrip("/")
+        relay_tok = self.settings.github_relay_token.strip()
+        target_url = url
+        if relay_url and relay_tok:
+            if url.startswith("https://api.github.com/"):
+                target_url = f"{relay_url}/api/{url[len('https://api.github.com/'):]}"
+            elif url.startswith("https://github.com/"):
+                target_url = f"{relay_url}/{url[len('https://github.com/'):]}"
+            req_headers["X-Relay-Token"] = relay_tok
+
+        if self._http_client is not None:
+            resp = await self._http_client.request(method, target_url, headers=req_headers, data=data, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json()
+
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.request(method, target_url, headers=req_headers, data=data)
+            resp.raise_for_status()
+            return resp.json()
+
+    async def _gh_api_get(self, path: str, token: str = "") -> Any:
+        use_tok = token or self.settings.github_api_token.strip()
+        headers: dict[str, str] = {"Accept": "application/vnd.github+json"}
+        if use_tok:
+            headers["Authorization"] = f"Bearer {use_tok}"
+        return await self._request_json(f"https://api.github.com{path}", headers=headers)
+
+    async def exchange_code_for_user(self, code: str) -> dict[str, Any]:
+        tok_data = await self._request_json(
+            "https://github.com/login/oauth/access_token",
+            method="POST",
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": self.settings.github_client_id.strip(),
+                "client_secret": self.settings.github_client_secret.strip(),
+                "code": code,
+                "redirect_uri": self.callback_url,
+            },
+            timeout=10.0,
+        )
+        if not isinstance(tok_data, dict):
+            raise RuntimeError("invalid_oauth_response")
+        access_token = str(tok_data.get("access_token") or "").strip()
+        if not access_token:
+            err = tok_data.get("error_description") or tok_data.get("error") or "oauth_exchange_failed"
+            raise RuntimeError(str(err))
+        profile = await self._gh_api_get("/user", token=access_token)
+        login = str((profile or {}).get("login") or "").strip()
+        if not login:
+            raise RuntimeError("empty_github_login")
+        return {
+            "github_id": profile.get("id"),
+            "login": login,
+            "name": str(profile.get("name") or login),
+            "avatar_url": str(profile.get("avatar_url") or ""),
+            "profile_url": str(profile.get("html_url") or f"https://github.com/{login}"),
+            "email": str(profile.get("email") or ""),
+        }
+
+    async def seed_official_releases(self, db: AsyncSession) -> int:
+        existing = {
+            row[0]
+            for row in (await db.execute(select(OfficialRelease.version))).all()
+        }
+        added = 0
+        now = utcnow()
+        for raw in SEED_OFFICIAL_RELEASES:
+            norm = normalize_version(raw).lower()
+            if norm and norm not in existing:
+                db.add(
+                    OfficialRelease(
+                        version=norm,
+                        tag_name=f"v{norm}",
+                        is_prerelease="-" in norm,
+                        source="seed",
+                        synced_at=now,
+                    )
+                )
+                added += 1
+        if added:
+            await db.commit()
+        return added
+
+    async def sync_official_releases(self, db: AsyncSession, *, force: bool = False) -> dict[str, Any]:
+        await self.seed_official_releases(db)
+        if not self.settings.enable_network_sync and not force:
+            total = len((await db.execute(select(OfficialRelease.version))).all())
+            return {"ok": True, "added": 0, "total": total, "network": False}
+
+        added = 0
+        updated = 0
+        err = ""
+        now = utcnow()
+        try:
+            for page in range(1, 4):
+                items = await self._gh_api_get(f"/repos/{self.settings.repo}/releases?per_page=100&page={page}")
+                if not isinstance(items, list) or not items:
+                    break
+                for rel in items:
+                    if not isinstance(rel, dict) or rel.get("draft"):
+                        continue
+                    tag_raw = str(rel.get("tag_name") or "")
+                    norm = normalize_version(tag_raw).lower()
+                    if not norm:
+                        continue
+                    pub_dt: datetime | None = None
+                    pub_raw = str(rel.get("published_at") or "").strip()
+                    if pub_raw:
+                        try:
+                            pub_dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+                        except ValueError:
+                            pub_dt = None
+                    row = await db.get(OfficialRelease, norm)
+                    if row is None:
+                        db.add(
+                            OfficialRelease(
+                                version=norm,
+                                tag_name=tag_raw,
+                                published_at=pub_dt,
+                                is_prerelease=bool(rel.get("prerelease")) or ("-" in norm),
+                                source="github",
+                                synced_at=now,
+                            )
+                        )
+                        added += 1
+                    else:
+                        row.tag_name = tag_raw or row.tag_name
+                        row.published_at = pub_dt or row.published_at
+                        row.is_prerelease = bool(rel.get("prerelease")) or ("-" in norm)
+                        row.source = "github"
+                        row.synced_at = now
+                        updated += 1
+                if len(items) < 100:
+                    break
+            await db.commit()
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {str(exc)[:120]}"
+
+        total = len((await db.execute(select(OfficialRelease.version))).all())
+        return {"ok": err == "", "added": added, "updated": updated, "total": total, "error": err}
+
+    async def sync_repo_candidates(self, db: AsyncSession) -> dict[str, Any]:
+        """Fetch repo contributors, collaborators, and PR authors into `github_candidates`."""
+        merged: dict[str, dict[str, Any]] = {}
+        errors: list[str] = []
+
+        def _ensure(login: str, github_id: int | None = None, avatar_url: str = "") -> dict[str, Any]:
+            slot = merged.setdefault(
+                login,
+                {
+                    "github_id": github_id,
+                    "avatar_url": avatar_url,
+                    "is_contributor": False,
+                    "is_collaborator": False,
+                    "is_pr_author": False,
+                    "contributions": 0,
+                },
+            )
+            if github_id and not slot["github_id"]:
+                slot["github_id"] = github_id
+            if avatar_url and not slot["avatar_url"]:
+                slot["avatar_url"] = avatar_url
+            return slot
+
+        try:
+            contribs = await self._gh_api_get(f"/repos/{self.settings.repo}/contributors?per_page=100")
+            if isinstance(contribs, list):
+                for u in contribs:
+                    login = str((u or {}).get("login") or "").strip().lower()
+                    if not login or login.endswith("[bot]"):
+                        continue
+                    slot = _ensure(login, u.get("id"), str(u.get("avatar_url") or ""))
+                    slot["is_contributor"] = True
+                    slot["contributions"] = max(slot["contributions"], int(u.get("contributions") or 0))
+        except Exception as exc:
+            errors.append(f"contributors:{type(exc).__name__}")
+
+        try:
+            prs = await self._gh_api_get(f"/repos/{self.settings.repo}/pulls?state=all&per_page=100")
+            if isinstance(prs, list):
+                for pr in prs:
+                    user = (pr or {}).get("user") or {}
+                    login = str(user.get("login") or "").strip().lower()
+                    if not login or login.endswith("[bot]"):
+                        continue
+                    slot = _ensure(login, user.get("id"), str(user.get("avatar_url") or ""))
+                    slot["is_pr_author"] = True
+        except Exception as exc:
+            errors.append(f"pulls:{type(exc).__name__}")
+
+        if self.settings.github_api_token.strip():
+            try:
+                collabs = await self._gh_api_get(f"/repos/{self.settings.repo}/collaborators?per_page=100")
+                if isinstance(collabs, list):
+                    for u in collabs:
+                        login = str((u or {}).get("login") or "").strip().lower()
+                        if not login or login.endswith("[bot]"):
+                            continue
+                        slot = _ensure(login, u.get("id"), str(u.get("avatar_url") or ""))
+                        slot["is_collaborator"] = True
+            except Exception as exc:
+                errors.append(f"collaborators:{type(exc).__name__}")
+
+        now = utcnow()
+        for login, info in merged.items():
+            row = await db.get(GitHubCandidate, login)
+            if row is None:
+                db.add(
+                    GitHubCandidate(
+                        login=login,
+                        github_id=info["github_id"],
+                        avatar_url=info["avatar_url"],
+                        is_contributor=info["is_contributor"],
+                        is_collaborator=info["is_collaborator"],
+                        is_pr_author=info["is_pr_author"],
+                        contributions=info["contributions"],
+                        synced_at=now,
+                    )
+                )
+            else:
+                row.github_id = info["github_id"] or row.github_id
+                row.avatar_url = info["avatar_url"] or row.avatar_url
+                row.is_contributor = row.is_contributor or info["is_contributor"]
+                row.is_collaborator = row.is_collaborator or info["is_collaborator"]
+                row.is_pr_author = row.is_pr_author or info["is_pr_author"]
+                row.contributions = max(row.contributions, info["contributions"])
+                row.synced_at = now
+        await db.commit()
+        return {"ok": len(errors) == 0, "synced": len(merged), "errors": errors}

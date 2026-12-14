@@ -1,0 +1,553 @@
+"""Owner-only explicit backend management API (`/api/admin/*`)."""
+
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.db.base import utcnow
+from app.db.models import (
+    Annotation,
+    AuditLog,
+    BackgroundJob,
+    CatalogOverride,
+    DatasetItem,
+    RawSample,
+    TelemetryIngestCheckpoint,
+)
+from app.db.session import get_db
+from app.services.auth_service import (
+    get_roster_snapshot,
+    list_access_requests,
+    list_mcp_tokens,
+    mutate_roster,
+    record_audit,
+    require_permission,
+    review_access_request,
+    revoke_mcp_token,
+)
+from app.services.dataset_service import (
+    import_legacy_datasets,
+    purge_quarantined_sample,
+    release_dataset_item,
+    sync_samples_dir,
+    triage_sample,
+)
+from app.services.feedback_service import FeedbackService
+from app.services.github_service import GitHubService
+from app.services.glitchtip_service import GlitchTipService
+from app.services.panel_service import load_effective_catalog
+from app.services.telemetry_service import ingest_telemetry_dir
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+class AccessMutateBody(BaseModel):
+    action: str  # set_tier | remove | block | unblock | sync_candidates
+    login: str = ""
+    tier: str = ""
+    note: str = ""
+
+
+class McpAdminBody(BaseModel):
+    action: str  # revoke_token | approve_request | reject_request
+    token_id: str = ""
+    request_id: str = ""
+    note: str = ""
+
+
+class SyncTriggerBody(BaseModel):
+    target: str  # telemetry | samples | releases | candidates | legacy_datasets
+
+
+class CatalogOverrideBody(BaseModel):
+    section: str
+    key: str
+    value: Any
+
+
+class QuarantineActionBody(BaseModel):
+    action: str  # restore | purge
+    token: str
+    restore_status: str = "pending"
+
+
+class ForceUnlockBody(BaseModel):
+    item_id: int
+
+
+def _dir_stats(p: Path) -> dict[str, Any]:
+    if not p.is_dir():
+        return {"path": str(p), "exists": False, "file_count": 0, "total_bytes": 0}
+    cnt = 0
+    total = 0
+    for item in p.rglob("*"):
+        if item.is_file():
+            cnt += 1
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return {"path": str(p), "exists": True, "file_count": cnt, "total_bytes": total}
+
+
+@router.get("/access")
+async def admin_get_access(
+    user: dict[str, Any] = Depends(require_permission("admin")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return await get_roster_snapshot(db, settings)
+
+
+@router.post("/access")
+async def admin_mutate_access(
+    body: AccessMutateBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_permission("admin")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    if body.action == "sync_candidates":
+        gh = GitHubService(settings, http_client=getattr(request.app.state, "http_client", None))
+        sync_res = await gh.sync_repo_candidates(db)
+        snap = await get_roster_snapshot(db, settings)
+        snap["sync_result"] = sync_res
+        return JSONResponse(status_code=200, content=snap)
+
+    ok, err = await mutate_roster(
+        db,
+        settings,
+        actor=user["login"],
+        action=body.action,
+        login=body.login,
+        tier=body.tier,
+        note=body.note,
+    )
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    snap = await get_roster_snapshot(db, settings)
+    return JSONResponse(status_code=200, content={"ok": True, **snap})
+
+
+@router.get("/mcp")
+async def admin_get_mcp(
+    user: dict[str, Any] = Depends(require_permission("admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    tokens = await list_mcp_tokens(db, include_revoked=True)
+    reqs = await list_access_requests(db)
+    calls = (
+        await db.execute(
+            select(AuditLog)
+            .where(AuditLog.category == "mcp", AuditLog.action == "tool_call")
+            .order_by(desc(AuditLog.id))
+            .limit(60)
+        )
+    ).scalars().all()
+    return {
+        "ok": True,
+        "tokens": tokens,
+        "access_requests": reqs,
+        "recent_calls": [
+            {
+                "id": c.id,
+                "ts": int(c.ts.timestamp()),
+                "actor": c.actor,
+                "actor_tier": c.actor_tier,
+                "target": c.target,
+                "detail": c.detail,
+            }
+            for c in calls
+        ],
+    }
+
+
+@router.post("/mcp")
+async def admin_mutate_mcp(
+    body: McpAdminBody,
+    user: dict[str, Any] = Depends(require_permission("admin")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    if body.action == "revoke_token":
+        ok, err = await revoke_mcp_token(db, token_id=body.token_id, actor=user["login"], is_owner=True)
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    elif body.action in ("approve_request", "reject_request"):
+        decision = "approved" if body.action == "approve_request" else "rejected"
+        ok, err, _ = await review_access_request(
+            db,
+            settings,
+            request_id=body.request_id,
+            decision=decision,
+            reviewer=user["login"],
+            note=body.note,
+        )
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": err})
+    else:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_action"})
+
+    data = await admin_get_mcp(user=user, db=db)
+    return JSONResponse(status_code=200, content=data)
+
+
+@router.get("/sync")
+async def admin_get_sync(
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    cps = (await db.execute(select(TelemetryIngestCheckpoint).order_by(TelemetryIngestCheckpoint.filename))).scalars().all()
+    jobs = (await db.execute(select(BackgroundJob).order_by(desc(BackgroundJob.id)).limit(40))).scalars().all()
+    return {
+        "ok": True,
+        "checkpoints": [
+            {
+                "filename": c.filename,
+                "byte_offset": c.byte_offset,
+                "line_count": c.line_count,
+                "updated_at": int(c.updated_at.timestamp()),
+            }
+            for c in cps
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "job_type": j.job_type,
+                "status": j.status,
+                "result": j.result,
+                "error": j.error,
+                "triggered_by": j.triggered_by,
+                "created_at": int(j.created_at.timestamp()),
+                "finished_at": int(j.finished_at.timestamp()) if j.finished_at else 0,
+            }
+            for j in jobs
+        ],
+    }
+
+
+@router.post("/sync")
+async def admin_trigger_sync(
+    body: SyncTriggerBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    job = BackgroundJob(
+        job_type=f"sync_{body.target}",
+        status="running",
+        payload={"target": body.target},
+        triggered_by=user["login"],
+        started_at=utcnow(),
+    )
+    db.add(job)
+    await db.flush()
+
+    client = getattr(request.app.state, "http_client", None)
+    try:
+        if body.target == "telemetry":
+            res = await ingest_telemetry_dir(db, settings)
+        elif body.target == "samples":
+            res = await sync_samples_dir(db, settings)
+        elif body.target == "releases":
+            res = await GitHubService(settings, http_client=client).sync_official_releases(db, force=True)
+        elif body.target == "candidates":
+            res = await GitHubService(settings, http_client=client).sync_repo_candidates(db)
+        elif body.target == "legacy_datasets":
+            res = await import_legacy_datasets(db, settings, actor=user["login"])
+        else:
+            job.status = "failed"
+            job.error = "unknown_sync_target"
+            job.finished_at = utcnow()
+            await db.commit()
+            return JSONResponse(status_code=400, content={"ok": False, "error": "unknown_sync_target"})
+
+        job.status = "succeeded"
+        job.result = res
+        job.finished_at = utcnow()
+        await record_audit(
+            db,
+            actor=user["login"],
+            actor_tier="owner",
+            category="system",
+            action=f"sync_{body.target}",
+            target=body.target,
+            detail=res,
+        )
+        await db.commit()
+        return JSONResponse(status_code=200, content={"ok": True, "job_id": job.id, "result": res})
+    except Exception as exc:
+        job.status = "failed"
+        job.error = str(exc)[:300]
+        job.finished_at = utcnow()
+        await db.commit()
+        return JSONResponse(status_code=500, content={"ok": False, "error": job.error})
+
+
+@router.get("/health")
+async def admin_health(
+    request: Request,
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    db_ok = True
+    try:
+        await db.execute(select(1))
+    except Exception:
+        db_ok = False
+
+    client = getattr(request.app.state, "http_client", None)
+    gt_health = await GlitchTipService(settings, http_client=client).health()
+    fb_health = await FeedbackService(settings, http_client=client).health()
+
+    return {
+        "ok": db_ok,
+        "database": {"ok": db_ok, "dialect": str(db.bind.dialect.name) if db.bind else "unknown"},
+        "glitchtip": gt_health,
+        "feedback": fb_health,
+        "github_oauth_configured": bool(settings.github_client_id and settings.github_client_secret),
+        "github_relay_configured": bool(settings.github_relay_url and settings.github_relay_token),
+        "storage": {
+            "telemetry_dir": _dir_stats(Path(settings.telemetry_dir)),
+            "samples_dir": _dir_stats(Path(settings.samples_dir)),
+            "bundles_dir": _dir_stats(Path(settings.bundles_dir)),
+            "datasets_dir": _dir_stats(Path(settings.datasets_dir)),
+        },
+    }
+
+
+@router.get("/catalog")
+async def admin_get_catalog(
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    overrides = (await db.execute(select(CatalogOverride))).scalars().all()
+    effective = await load_effective_catalog(db)
+    return {
+        "ok": True,
+        "catalog": effective,
+        "overrides": [
+            {
+                "section": o.section,
+                "key": o.key,
+                "value": o.value,
+                "updated_by": o.updated_by,
+                "updated_at": int(o.updated_at.timestamp()),
+            }
+            for o in overrides
+        ],
+    }
+
+
+@router.put("/catalog")
+async def admin_put_catalog_override(
+    body: CatalogOverrideBody,
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(CatalogOverride, (body.section.strip(), body.key.strip()))
+    if row is None:
+        row = CatalogOverride(
+            section=body.section.strip(),
+            key=body.key.strip(),
+            value=body.value,
+            updated_by=user["login"],
+        )
+        db.add(row)
+    else:
+        row.value = body.value
+        row.updated_by = user["login"]
+    await record_audit(
+        db,
+        actor=user["login"],
+        actor_tier="owner",
+        category="system",
+        action="catalog_override",
+        target=f"{body.section}:{body.key}",
+        detail={"value": body.value},
+    )
+    await db.commit()
+    return {"ok": True, "catalog": await load_effective_catalog(db)}
+
+
+@router.delete("/catalog")
+async def admin_delete_catalog_override(
+    section: str = Query(...),
+    key: str = Query(...),
+    user: dict[str, Any] = Depends(require_permission("system_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(CatalogOverride, (section.strip(), key.strip()))
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
+    return {"ok": True}
+
+
+@router.get("/curation/quarantine")
+async def admin_list_quarantine(
+    user: dict[str, Any] = Depends(require_permission("quarantine_purge")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(RawSample).where(RawSample.triage_status == "quarantine").order_by(desc(RawSample.triaged_at))
+        )
+    ).scalars().all()
+    return {
+        "ok": True,
+        "total": len(rows),
+        "items": [
+            {
+                "token": r.token,
+                "scene": r.scene,
+                "event": r.event,
+                "lighting": r.lighting,
+                "version": r.version,
+                "triage_by": r.triage_by,
+                "triage_source": r.triage_source,
+                "triage_note": r.triage_note,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.post("/curation/quarantine")
+async def admin_handle_quarantine(
+    body: QuarantineActionBody,
+    user: dict[str, Any] = Depends(require_permission("quarantine_purge")),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JSONResponse:
+    if body.action == "purge":
+        code, payload = await purge_quarantined_sample(db, settings, token=body.token, actor=user["login"])
+        return JSONResponse(status_code=code, content=payload)
+    if body.action == "restore":
+        st = body.restore_status if body.restore_status in ("pending", "keep") else "pending"
+        code, payload = await triage_sample(
+            db,
+            token=body.token,
+            status=st,
+            actor=user["login"],
+            actor_tier="owner",
+            source="human",
+            note="Restored from quarantine",
+        )
+        return JSONResponse(status_code=code, content=payload)
+    return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_action"})
+
+
+@router.get("/annotations/locks")
+async def admin_annotation_locks(
+    user: dict[str, Any] = Depends(require_permission("force_unlock")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    now = utcnow()
+    locked_items = (
+        await db.execute(select(DatasetItem).where(DatasetItem.lock_owner != ""))
+    ).scalars().all()
+    active_locks = [
+        {
+            "item_id": it.id,
+            "dataset_id": it.dataset_id,
+            "filename": it.filename,
+            "lock_owner": it.lock_owner,
+            "lock_expires_at": int(it.lock_expires_at.timestamp()) if it.lock_expires_at else 0,
+            "expired": bool(not it.lock_expires_at or it.lock_expires_at.replace(tzinfo=now.tzinfo) <= now),
+        }
+        for it in locked_items
+    ]
+    author_rows = (
+        await db.execute(
+            select(Annotation.author, Annotation.source, func.count(Annotation.id))
+            .group_by(Annotation.author, Annotation.source)
+        )
+    ).all()
+    return {
+        "ok": True,
+        "locks": active_locks,
+        "annotator_stats": [
+            {"author": a, "source": s, "submissions": int(c)} for a, s, c in author_rows
+        ],
+    }
+
+
+@router.post("/annotations/locks")
+async def admin_force_unlock(
+    body: ForceUnlockBody,
+    user: dict[str, Any] = Depends(require_permission("force_unlock")),
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    code, payload = await release_dataset_item(db, item_id=body.item_id, actor=user["login"], force=True)
+    return JSONResponse(status_code=code, content=payload)
+
+
+@router.get("/audit")
+async def admin_audit_logs(
+    category: str = Query(""),
+    actor: str = Query(""),
+    limit: int = Query(100, ge=1, le=500),
+    format: str = Query("json"),
+    user: dict[str, Any] = Depends(require_permission("admin")),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    stmt = select(AuditLog).order_by(desc(AuditLog.id)).limit(limit)
+    if category:
+        stmt = stmt.where(AuditLog.category == category.strip())
+    if actor:
+        stmt = stmt.where(AuditLog.actor == actor.strip().lower())
+    rows = (await db.execute(stmt)).scalars().all()
+
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["id", "ts", "actor", "actor_tier", "category", "action", "target", "detail"])
+        for r in rows:
+            writer.writerow([
+                r.id,
+                r.ts.isoformat(),
+                r.actor,
+                r.actor_tier,
+                r.category,
+                r.action,
+                r.target,
+                str(r.detail),
+            ])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="audit_logs.csv"'},
+        )
+
+    return JSONResponse(
+        content={
+            "ok": True,
+            "total": len(rows),
+            "logs": [
+                {
+                    "id": r.id,
+                    "ts": int(r.ts.timestamp()),
+                    "actor": r.actor,
+                    "actor_tier": r.actor_tier,
+                    "category": r.category,
+                    "action": r.action,
+                    "target": r.target,
+                    "detail": r.detail,
+                }
+                for r in rows
+            ],
+        }
+    )
