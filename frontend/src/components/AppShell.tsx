@@ -1,0 +1,253 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { api } from '../api/client';
+import type { MeResponse } from '../api/types';
+import { CascadeMenu, type MenuLeafItem } from './CascadeMenu';
+import { AppIcon } from './Icon';
+import { Select } from './Select';
+import { McpModal } from '../features/mcp/McpModal';
+import { ProfileModal } from '../features/auth/ProfileModal';
+
+const DAY_OPTIONS = [1, 3, 7, 14, 30];
+
+export function AppShell({
+  me,
+  days,
+  setDays,
+  version,
+  setVersion,
+  versions,
+  onRefresh,
+}: {
+  me: MeResponse;
+  days: number;
+  setDays: (d: number) => void;
+  version: string;
+  setVersion: (v: string) => void;
+  versions: Array<{ version: string; events: number }>;
+  onRefresh: () => void;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [hiddenTopbar, setHiddenTopbar] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  // JS scroll-direction fallback for browsers without container scroll-state
+  useEffect(() => {
+    if (CSS.supports('container-type', 'scroll-state')) return;
+    let lastY = window.scrollY;
+    const onScroll = () => {
+      const y = Math.max(0, Math.min(window.scrollY, document.documentElement.scrollHeight - window.innerHeight));
+      if (y === lastY) return;
+      setHiddenTopbar(y > lastY && y > 64);
+      lastY = y;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const p = me.permissions;
+
+  const telemetryItems: MenuLeafItem[] = useMemo(() => {
+    const out: MenuLeafItem[] = [
+      { id: 'overview', label: '总览', icon: 'activity', onSelect: () => navigate('/overview') },
+      { id: 'features', label: '功能', icon: 'chartBar', onSelect: () => navigate('/features') },
+    ];
+    if (p.release_diff) {
+      out.push({ id: 'diff', label: '版本对比', icon: 'chartLine', onSelect: () => navigate('/diff') });
+    }
+    out.push({ id: 'env', label: '环境', icon: 'sliders', onSelect: () => navigate('/env') });
+    return out;
+  }, [navigate, p.release_diff]);
+
+  const diagnosticsItems: MenuLeafItem[] = useMemo(() => {
+    const out: MenuLeafItem[] = [];
+    if (p.errors) {
+      out.push({
+        id: 'errors-group',
+        label: '异常与日志',
+        icon: 'bug',
+        children: [
+          { id: 'errors-issues', label: 'GlitchTip 异常', icon: 'bug', onSelect: () => navigate('/errors?tab=issues') },
+          { id: 'errors-logs', label: '结构化日志', icon: 'search', onSelect: () => navigate('/errors?tab=logs') },
+          { id: 'errors-failures', label: '近期失败流', icon: 'alert', onSelect: () => navigate('/errors?tab=failures') },
+        ],
+      });
+    }
+    if (p.feedback_read) {
+      out.push({ id: 'feedback', label: '反馈', icon: 'inbox', onSelect: () => navigate('/feedback') });
+    }
+    if (p.bundles) {
+      out.push({ id: 'bundles', label: '诊断包', icon: 'folder', onSelect: () => navigate('/bundles') });
+    }
+    return out;
+  }, [navigate, p.bundles, p.errors, p.feedback_read]);
+
+  const dataItems: MenuLeafItem[] = useMemo(() => {
+    const out: MenuLeafItem[] = [];
+    if (p.samples || p.curate) {
+      out.push({
+        id: 'curation',
+        label: '采样清洗',
+        icon: 'filter',
+        children: [
+          { id: 'curation-queue', label: '清洗队列', icon: 'filter', onSelect: () => navigate('/curation') },
+          { id: 'curation-dups', label: '重复图像聚类', icon: 'layers', onSelect: () => navigate('/curation?mode=duplicates') },
+        ],
+      });
+    }
+    if (p.datasets) {
+      out.push({ id: 'datasets', label: '数据集与打标', icon: 'database', onSelect: () => navigate('/datasets') });
+    }
+    return out;
+  }, [navigate, p.curate, p.datasets, p.samples]);
+
+  const adminItems: MenuLeafItem[] = useMemo(() => {
+    if (!p.admin) return [];
+    return [
+      { id: 'admin-access', label: '成员与白名单', icon: 'user', onSelect: () => navigate('/admin/access') },
+      { id: 'admin-mcp', label: 'MCP 与提权', icon: 'key', onSelect: () => navigate('/admin/mcp') },
+      {
+        id: 'admin-ops',
+        label: '系统与数据集运维',
+        icon: 'sliders',
+        children: [
+          { id: 'admin-sync', label: '同步任务与健康', icon: 'refresh', onSelect: () => navigate('/admin/ops') },
+          { id: 'admin-locks', label: '标注锁与隔离区', icon: 'lock', onSelect: () => navigate('/admin/curation') },
+        ],
+      },
+      { id: 'admin-audit', label: '安全审计', icon: 'shield', onSelect: () => navigate('/admin/audit') },
+    ];
+  }, [navigate, p.admin]);
+
+  const path = location.pathname;
+  const isTelemetry = ['/overview', '/features', '/diff', '/env', '/'].includes(path);
+  const isDiagnostics = ['/errors', '/feedback', '/bundles'].includes(path);
+  const isData = path.startsWith('/curation') || path.startsWith('/datasets');
+  const isAdmin = path.startsWith('/admin');
+
+  const isLabeling = path.includes('/label');
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+      <header className={`mp-topbar ${hiddenTopbar ? 'is-hidden' : ''}`}>
+        <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-2 sm:gap-4 px-4 sm:px-6 lg:px-12">
+          <div className="flex items-center gap-6 shrink-0">
+            <button
+              type="button"
+              className="flex items-center gap-2 text-[15px] sm:text-[16px] font-semibold tracking-tight text-[#181818] cursor-pointer shrink-0"
+              onClick={() => navigate('/overview')}
+            >
+              <AppIcon name="compass" color="#0071E3" />
+              <span>MaaPetit</span>
+            </button>
+
+            <nav className="hidden md:flex items-center gap-2" aria-label="主导航">
+              <CascadeMenu label="遥测" active={isTelemetry} items={telemetryItems} />
+              {diagnosticsItems.length > 0 && (
+                <CascadeMenu label="诊断" active={isDiagnostics} items={diagnosticsItems} />
+              )}
+              {dataItems.length > 0 && (
+                <CascadeMenu label="数据集" active={isData} items={dataItems} />
+              )}
+              {adminItems.length > 0 && (
+                <CascadeMenu label="管理" active={isAdmin} items={adminItems} />
+              )}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+            {!isLabeling && isTelemetry && (
+              <>
+                <div className="hidden sm:inline-flex mp-seg" aria-label="时间范围">
+                  {DAY_OPTIONS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={days === d ? 'active num' : 'num'}
+                      onClick={() => setDays(d)}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+                <Select
+                  className="hidden lg:inline-flex min-w-[124px] max-w-[160px]"
+                  value={version}
+                  onChange={setVersion}
+                  ariaLabel="版本筛选"
+                  options={[
+                    { value: '', label: '全部版本' },
+                    ...versions.map((v) => ({ value: v.version, label: `v${v.version}` })),
+                  ]}
+                />
+                <button
+                  type="button"
+                  className="mp-btn w-9 px-0 shrink-0"
+                  onClick={onRefresh}
+                  aria-label="刷新"
+                >
+                  <AppIcon name="refresh" />
+                </button>
+              </>
+            )}
+
+            <button type="button" className="mp-btn w-9 px-0 sm:w-auto sm:px-4 shrink-0" onClick={() => setMcpOpen(true)} aria-label="MCP">
+              <AppIcon name="key" />
+              <span className="hidden sm:inline">MCP</span>
+            </button>
+
+            <CascadeMenu
+              label={`@${me.login}`}
+              triggerClassName="px-2 sm:px-3 min-w-0"
+              labelClassName="max-w-[84px] sm:max-w-none truncate"
+              items={[
+                {
+                  id: 'profile',
+                  label: '个人信息',
+                  icon: 'user',
+                  onSelect: () => setProfileOpen(true),
+                },
+                {
+                  id: 'logout',
+                  label: '退出登录',
+                  icon: 'logout',
+                  onSelect: async () => {
+                    await api.logout();
+                    window.location.href = '/login';
+                  },
+                },
+              ]}
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile compact nav row */}
+      <nav className="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar px-4 py-3 border-b border-[var(--line)]">
+        <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/overview')}>总览</button>
+        <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/features')}>功能</button>
+        {p.errors && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/errors')}>异常</button>}
+        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/curation')}>清洗</button>}
+        {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets')}>打标</button>}
+        {p.admin && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/admin/access')}>管理</button>}
+      </nav>
+
+      <main className={isLabeling ? 'w-full' : 'mx-auto max-w-[1360px] px-6 lg:px-12 py-12'}>
+        <Outlet />
+      </main>
+
+      <McpModal open={mcpOpen} onClose={() => setMcpOpen(false)} me={me} />
+      <ProfileModal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        me={me}
+        onOpenMcp={() => {
+          setProfileOpen(false);
+          setMcpOpen(true);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,257 @@
+export type TierKey = 'contributor' | 'core' | 'maintainer' | 'owner';
+
+export interface MeResponse {
+  authenticated: boolean;
+  public_origin: string;
+  login: string;
+  name: string;
+  avatar_url: string;
+  role: TierKey;
+  tier: TierKey;
+  tier_rank: number;
+  tier_code: string;
+  tier_label: string;
+  is_admin: boolean;
+  permissions: Record<string, boolean>;
+  token_scopes: string[];
+}
+
+export interface DashboardData {
+  overview: {
+    days: number;
+    version_filter: string;
+    include_unreleased: boolean;
+    filtered_unreleased_events: number;
+    date_range: string[];
+    generated_at: string;
+    total_events: number;
+    unique_clients: number;
+    by_kind: Record<string, number>;
+    task_runs: number;
+    effective_runs: number;
+    completed: number;
+    failed: number;
+    exception: number;
+    stopped: number;
+    effective_success_rate: number | null;
+    exception_rate: number | null;
+    stopped_rate: number | null;
+  };
+  versions: Array<{
+    version: string;
+    events: number;
+    unique_clients: number;
+    share: number;
+    effective_runs: number;
+    effective_success_rate: number | null;
+  }>;
+  daily_trend: Array<{
+    date: string;
+    events: number;
+    unique_clients: number;
+    completed: number;
+    failed: number;
+    exception: number;
+    stopped: number;
+    effective_runs: number;
+    effective_success_rate: number | null;
+  }>;
+  health_alerts: Array<{
+    type: string;
+    severity: 'critical' | 'warn';
+    action: string;
+    label: string;
+    message: string;
+  }>;
+  features: Array<{
+    action: string;
+    label: string;
+    category: string;
+    total: number;
+    completed: number;
+    failed: number;
+    exception: number;
+    stopped: number;
+    effective_runs: number;
+    effective_success_rate: number | null;
+    exception_rate: number | null;
+    duration_p50_s: number | null;
+    status: string;
+  }>;
+  action_details?: Record<
+    string,
+    {
+      numeric: Array<{ key: string; label: string; samples: number; sum: number; avg: number; p50: number | null }>;
+      categorical: Array<{
+        key: string;
+        label: string;
+        values: Array<{ value: string; label: string; total: number; effective: number; success_rate: number | null }>;
+      }>;
+    }
+  >;
+  version_matrix: {
+    versions: string[];
+    rows: Array<{
+      action: string;
+      label: string;
+      category: string;
+      cells: Array<{ version: string; total: number; effective_runs: number; rate: number | null; delta: number | null }>;
+    }>;
+  };
+  env: {
+    samples: number;
+    aspect: Record<string, number>;
+    resolutions: Record<string, number>;
+    gfx_preset: Record<string, number>;
+    hdr: Record<string, number>;
+    os: Record<string, number>;
+    os_major: Record<string, number>;
+    cpu_cores: Record<string, number>;
+    ort_provider: Record<string, number>;
+    capture_ms_p50_median: number | null;
+    capture_ms_p95_median: number | null;
+    ocr_ms_p50_median: number | null;
+  };
+  panels: Array<{
+    id: string;
+    title: string;
+    min_rank: number;
+    widgets: Array<Record<string, any>>;
+  }>;
+}
+
+export interface DiffResponse {
+  available: boolean;
+  versions: string[];
+  base_version: string;
+  target_version: string;
+  overview?: {
+    base_events: number;
+    target_events: number;
+    base_clients: number;
+    target_clients: number;
+    base_rate: number | null;
+    target_rate: number | null;
+    rate_delta: number | null;
+    base_exc_rate: number | null;
+    target_exc_rate: number | null;
+    exc_rate_delta: number | null;
+  };
+  features?: Array<{
+    action: string;
+    label: string;
+    category: string;
+    base_runs: number;
+    target_runs: number;
+    base_rate: number | null;
+    target_rate: number | null;
+    rate_delta: number | null;
+  }>;
+}
+
+export interface SampleItem {
+  id: string;
+  sample_id: number;
+  event: string;
+  event_label: string;
+  scene: string;
+  scene_label: string;
+  lighting: string;
+  lighting_label: string;
+  version: string;
+  ts: string;
+  width: number;
+  height: number;
+  size_kb: number;
+  sha256: string;
+  phash: string;
+  triage_status: 'pending' | 'keep' | 'discard' | 'quarantine';
+  triage_source: string;
+  triage_by: string;
+  triage_note: string;
+  triage_confidence: number | null;
+}
+
+export interface DatasetClassSpec {
+  id: number;
+  name: string;
+  label: string;
+  color: [number, number, number, number];
+}
+
+export interface DatasetInfo {
+  id: string;
+  name: string;
+  description: string;
+  task_type: 'yolo' | 'seg';
+  classes: DatasetClassSpec[];
+  classes_version?: number;
+  total_items: number;
+  status_counts: Record<string, number>;
+  zip_filename: string;
+  zip_size_bytes: number;
+  zip_sha256: string;
+}
+
+export interface YoloBox {
+  cls: number;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  conf?: number;
+}
+
+export interface SegPolygon {
+  cls: number;
+  points: Array<[number, number]>;
+  conf?: number;
+}
+
+export interface DatasetItem {
+  id: number;
+  dataset_id: string;
+  token: string;
+  image_token: string;
+  mask_token: string;
+  name: string;
+  split: string;
+  width: number;
+  height: number;
+  status: 'pending' | 'annotating' | 'ai_draft' | 'in_review' | 'approved' | 'rejected';
+  lock_owner: string;
+  lock_session_id?: string;
+  lock_expires_at: number;
+  boxes: YoloBox[];
+  box_count: number;
+  polygons: SegPolygon[];
+  polygon_count: number;
+  annotation_version: number;
+  annotation_source: string;
+  annotation_author: string;
+  review_note: string;
+  reviewed_by: string;
+}
+
+export interface McpTokenInfo {
+  id: string;
+  prefix: string;
+  login: string;
+  label: string;
+  scopes: string[];
+  created_at: number;
+  last_used_at: number;
+  revoked_at: number;
+}
+
+export interface AccessRequestInfo {
+  id: string;
+  login: string;
+  current_tier: string;
+  requested_tier: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewed_by: string;
+  review_note: string;
+  created_at: number;
+}
