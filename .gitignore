@@ -1,0 +1,38 @@
+# Runtime configs & secrets
+config.json
+*.local.json
+.env
+.env.*
+
+# Runtime state, telemetry data, samples, datasets, audit logs
+data/
+datasets/
+server/data/
+server/datasets/
+*.jsonl
+*.zip
+*.tar.gz
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Frontend build output & dependencies
+web/node_modules/
+web/dist/
+server/static/
+*.tsbuildinfo
+
+# Local IDE / OS / personal agent files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.cursor/
+.mcp.json
+AGENTS.override.md
+CLAUDE*.md
