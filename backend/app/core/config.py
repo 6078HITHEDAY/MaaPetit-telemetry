@@ -93,10 +93,6 @@ class Settings(BaseSettings):
             generated = secrets.token_urlsafe(48)
             # Bypass pydantic __setattr__ so this does not mark session_secret as explicitly set.
             object.__setattr__(self, "session_secret", generated)
-            logger.warning(
-                "MP_SESSION_SECRET is unset or an insecure placeholder; generated an ephemeral "
-                "random secret. Set MP_SESSION_SECRET explicitly in production."
-            )
         return self
 
 
@@ -124,6 +120,13 @@ def load_settings(config_path: str | Path | None = None) -> Settings:
             merged[field_name] = section
         else:
             merged[field_name] = val
+    secret = str(merged.get("session_secret") or "").strip()
+    if not secret or secret in INSECURE_SESSION_SECRETS or secret.startswith("dev-insecure"):
+        merged["session_secret"] = secrets.token_urlsafe(48)
+        logger.warning(
+            "MP_SESSION_SECRET is unset or an insecure placeholder; generated an ephemeral "
+            "random secret. Set MP_SESSION_SECRET explicitly in production."
+        )
     return Settings(**merged)
 
 
