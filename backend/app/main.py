@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,8 @@ from app.core.security import safe_resolve_under
 from app.db.base import Base
 from app.db.session import create_engine_and_sessionmaker
 from app.services.github_service import GitHubService
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -45,8 +48,8 @@ def create_app(
         try:
             async with session_factory() as db:
                 await GitHubService(cfg, http_client=http_client).seed_official_releases(db)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("seed_official_releases_failed: %s", exc)
 
         yield
         await engine.dispose()

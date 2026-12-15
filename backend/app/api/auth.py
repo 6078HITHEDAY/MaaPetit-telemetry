@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -25,6 +26,7 @@ from app.services.auth_service import (
 from app.services.github_service import STATE_TTL_SECONDS, GitHubService
 
 router = APIRouter(tags=["auth"])
+logger = logging.getLogger(__name__)
 
 
 def _get_github_service(request: Request, settings: Settings = Depends(get_settings)) -> GitHubService:
@@ -72,7 +74,13 @@ async def auth_github_callback(
     try:
         profile, gh_access_token = await gh.exchange_code_for_user_with_token(code)
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"github_oauth_failed:{exc}") from exc
+        logger.warning("github_oauth_exchange_failed: %s", type(exc).__name__)
+        err_resp = JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={"detail": "github_oauth_failed"},
+        )
+        err_resp.delete_cookie(STATE_COOKIE, path="/")
+        return err_resp
 
     login = str(profile["login"]).lower()
     await upsert_github_user(db, profile)

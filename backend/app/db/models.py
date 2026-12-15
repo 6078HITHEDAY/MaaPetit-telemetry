@@ -249,6 +249,7 @@ class Annotation(Base):
     boxes: Mapped[list[dict[str, Any]]] = mapped_column(JSONBType, default=list, nullable=False)
     polygons: Mapped[list[dict[str, Any]]] = mapped_column(JSONBType, default=list, nullable=False)
     mask_rel_path: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    mask_token: Mapped[str] = mapped_column(String(22), default="", nullable=False, index=True)
     note: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

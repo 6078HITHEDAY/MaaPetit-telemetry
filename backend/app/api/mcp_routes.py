@@ -335,25 +335,21 @@ async def api_my_mcp_calls(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    rows = (
-        await db.execute(
-            select(AuditLog)
-            .where(
-                AuditLog.category == "mcp",
-                AuditLog.action == "tool_call",
-                AuditLog.actor == user["login"],
-            )
-            .order_by(desc(AuditLog.id))
-            .limit(limit * 3 if token_id else limit)
-        )
-    ).scalars().all()
     tid_filter = token_id.strip()
+    stmt = select(AuditLog).where(
+        AuditLog.category == "mcp",
+        AuditLog.action == "tool_call",
+        AuditLog.actor == user["login"],
+    )
+    if tid_filter:
+        stmt = stmt.where(AuditLog.detail["token_id"].as_string() == tid_filter)
+    rows = (
+        await db.execute(stmt.order_by(desc(AuditLog.id)).limit(limit))
+    ).scalars().all()
     out = []
     for r in rows:
         det = r.detail or {}
         rtid = str(det.get("token_id") or "")
-        if tid_filter and rtid != tid_filter:
-            continue
         out.append({
             "id": r.id,
             "ts": int(r.ts.timestamp()),
@@ -362,8 +358,6 @@ async def api_my_mcp_calls(
             "token_id": rtid,
             "detail": det,
         })
-        if len(out) >= limit:
-            break
     return {"ok": True, "calls": out}
 
 

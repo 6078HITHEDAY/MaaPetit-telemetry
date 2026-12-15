@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
-from app.db.base import JSONBType
+JSONBType = sa.JSON().with_variant(postgresql.JSONB(), "postgresql")
 
 revision = "0003_mcp_permissions"
 down_revision = "0002_annotation_concurrency"

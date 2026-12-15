@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -399,6 +400,15 @@ async def auto_grant_repo_developer_if_eligible(
         return False, "not_in_allowlist"
 
     db.add(AccessRoster(login=norm, tier=suggested, note=note, added_by="github_auto"))
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Concurrent first-login auto-grant: another request inserted the roster row first.
+        await db.rollback()
+        ok_race, tier_race = await resolve_user_access(db, settings, norm)
+        if ok_race:
+            return True, tier_race
+        return False, "not_in_allowlist"
     await record_audit(
         db,
         actor="github_auto",

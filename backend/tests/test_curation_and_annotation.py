@@ -55,6 +55,20 @@ async def test_curation_and_annotation_lifecycle(test_env):
     assert len(items) == 3
     assert "fb307f27c3dd" not in r_samples.text
 
+    # SQL-side filtering/pagination/facets on samples
+    r_samples_filtered = await client.get(
+        "/api/samples?scene=coastal&lighting=day_bright&triage_status=pending",
+        cookies=l3_cookies,
+    )
+    sb = r_samples_filtered.json()
+    assert sb["total_all"] == 3 and sb["total_matched"] == 3 and len(sb["items"]) == 3
+    assert {f["id"] for f in sb["facets"]["scenes"]} == {"coastal"}
+    assert sb["facets"]["triage_statuses"] == [{"id": "pending", "count": 3}]
+    r_samples_miss = await client.get("/api/samples?scene=other", cookies=l3_cookies)
+    assert r_samples_miss.json()["total_matched"] == 0
+    r_samples_page = await client.get("/api/samples?limit=1&offset=1", cookies=l3_cookies)
+    assert r_samples_page.json()["total_matched"] == 3 and len(r_samples_page.json()["items"]) == 1
+
     # Duplicates check detects exact sha256 cluster
     r_dup = await client.get("/api/samples/duplicates", cookies=l3_cookies)
     assert r_dup.status_code == 200
@@ -114,6 +128,16 @@ async def test_curation_and_annotation_lifecycle(test_env):
 
     yolo_item = (await client.get("/api/datasets/fish_det_v1/items", cookies=l3_cookies)).json()["items"][0]
     seg_item = (await client.get("/api/datasets/coastal_seg_v1/items", cookies=l3_cookies)).json()["items"][0]
+
+    # SQL-side dataset item filter/search/pagination
+    r_items_filtered = await client.get(
+        "/api/datasets/fish_det_v1/items?status=pending&split=train&limit=1&offset=0",
+        cookies=l3_cookies,
+    )
+    ib = r_items_filtered.json()
+    assert ib["total_all"] == 1 and ib["total_matched"] == 1 and len(ib["items"]) == 1
+    r_items_miss = await client.get("/api/datasets/fish_det_v1/items?q=nomatch_xyz", cookies=l3_cookies)
+    assert r_items_miss.json()["total_matched"] == 0
 
     # Lease lock contention: alice claims -> owner cannot submit without force_unlock
     assert (await client.post(f"/api/datasets/items/{yolo_item['id']}/claim", cookies=l3_cookies)).status_code == 200

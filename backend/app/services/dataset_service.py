@@ -101,6 +101,20 @@ ALLOWED_META_KEYS = (
 )
 
 
+def _mask_token_for(rel_path: str) -> str:
+    if not rel_path:
+        return ""
+    return hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:22]
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _parse_sample_ts(raw: str) -> datetime | None:
     if len(raw) == 15 and raw[8] == "-":
         try:
@@ -225,41 +239,67 @@ async def query_samples(
     offset: int = 0,
     limit: int = 36,
 ) -> dict[str, Any]:
-    rows = (
-        await db.execute(select(RawSample).order_by(desc(RawSample.captured_at), desc(RawSample.id)))
-    ).scalars().all()
+    base_conds: list[Any] = []
     if not include_unreleased:
-        official = {v.lower() for v in (await db.execute(select(OfficialRelease.version))).scalars().all()}
+        official = {
+            normalize_version(str(v or "")).lower()
+            for v in (await db.execute(select(OfficialRelease.version))).scalars().all()
+            if str(v or "").strip()
+        }
         if official:
-            rows = [
-                r for r in rows if (not r.version or normalize_version(r.version).lower() in official)
-            ]
+            base_conds.append(
+                or_(
+                    RawSample.version == "",
+                    func.lower(func.ltrim(func.trim(RawSample.version), "vV")).in_(official),
+                )
+            )
 
-    scene_f = Counter(r.scene for r in rows)
-    event_f = Counter(r.event for r in rows)
-    light_f = Counter(r.lighting for r in rows)
-    ver_f = Counter(r.version for r in rows if r.version)
-    triage_f = Counter(r.triage_status for r in rows)
+    async def _facet_counts(col: Any) -> Counter[str]:
+        rows = (
+            await db.execute(select(col, func.count(RawSample.id)).where(*base_conds).group_by(col))
+        ).all()
+        return Counter({str(k or ""): int(c) for k, c in rows})
 
-    filtered = rows
+    scene_f = await _facet_counts(RawSample.scene)
+    event_f = await _facet_counts(RawSample.event)
+    light_f = await _facet_counts(RawSample.lighting)
+    ver_f = Counter({k: v for k, v in (await _facet_counts(RawSample.version)).items() if k})
+    triage_f = await _facet_counts(RawSample.triage_status)
+    total_all = int(
+        (await db.execute(select(func.count(RawSample.id)).where(*base_conds))).scalar_one() or 0
+    )
+
+    conds = list(base_conds)
     if scene:
-        filtered = [r for r in filtered if r.scene == scene]
+        conds.append(RawSample.scene == scene)
     if event:
-        filtered = [r for r in filtered if r.event == event]
+        conds.append(RawSample.event == event)
     if lighting:
-        filtered = [r for r in filtered if r.lighting == lighting]
+        conds.append(RawSample.lighting == lighting)
     if version:
-        filtered = [r for r in filtered if r.version == version]
+        conds.append(RawSample.version == version)
     if triage_status:
-        filtered = [r for r in filtered if r.triage_status == triage_status]
+        conds.append(RawSample.triage_status == triage_status)
 
+    total_matched = int(
+        (await db.execute(select(func.count(RawSample.id)).where(*conds))).scalar_one() or 0
+    )
     offset = max(0, int(offset))
     limit = max(1, min(72, int(limit)))
-    page = [_sample_dict(r) for r in filtered[offset : offset + limit]]
+    rows = (
+        await db.execute(
+            select(RawSample)
+            .where(*conds)
+            .order_by(desc(RawSample.captured_at), desc(RawSample.id))
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    page = [_sample_dict(r) for r in rows]
 
     return {
-        "total_all": len(rows),
-        "total_matched": len(filtered),
+        "total_all": total_all,
+        "total_matched": total_matched,
         "offset": offset,
         "limit": limit,
         "facets": {
@@ -729,15 +769,12 @@ async def list_datasets(db: AsyncSession) -> list[dict[str, Any]]:
     return out
 
 
-async def _serialize_item(db: AsyncSession, item: DatasetItem) -> dict[str, Any]:
-    ann: Annotation | None = None
-    if item.current_annotation_id:
-        ann = await db.get(Annotation, item.current_annotation_id)
+def _serialize_item_payload(item: DatasetItem, ann: Annotation | None) -> dict[str, Any]:
     now = utcnow()
     lock_active = bool(item.lock_owner and item.lock_expires_at and _as_utc(item.lock_expires_at) > now)
     mask_token = ""
     if ann and ann.mask_rel_path:
-        mask_token = hashlib.sha256(ann.mask_rel_path.encode("utf-8")).hexdigest()[:22]
+        mask_token = ann.mask_token or _mask_token_for(ann.mask_rel_path)
 
     return {
         "id": item.id,
@@ -765,6 +802,13 @@ async def _serialize_item(db: AsyncSession, item: DatasetItem) -> dict[str, Any]
     }
 
 
+async def _serialize_item(db: AsyncSession, item: DatasetItem) -> dict[str, Any]:
+    ann: Annotation | None = None
+    if item.current_annotation_id:
+        ann = await db.get(Annotation, item.current_annotation_id)
+    return _serialize_item_payload(item, ann)
+
+
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -785,27 +829,63 @@ async def query_dataset_items(
     if ds is None:
         return 404, {"ok": False, "error": "dataset_not_found"}
 
-    stmt = select(DatasetItem).where(DatasetItem.dataset_id == ds.id).order_by(DatasetItem.id.asc())
-    all_items = (await db.execute(stmt)).scalars().all()
-    all_status_counts = dict(Counter(i.status for i in all_items))
-    all_split_counts = dict(Counter(i.split for i in all_items))
-    filtered = all_items
+    base_conds = [DatasetItem.dataset_id == ds.id]
+    status_rows = (
+        await db.execute(
+            select(DatasetItem.status, func.count(DatasetItem.id))
+            .where(*base_conds)
+            .group_by(DatasetItem.status)
+        )
+    ).all()
+    all_status_counts = {str(st): int(cnt) for st, cnt in status_rows}
+    split_rows = (
+        await db.execute(
+            select(DatasetItem.split, func.count(DatasetItem.id))
+            .where(*base_conds)
+            .group_by(DatasetItem.split)
+        )
+    ).all()
+    all_split_counts = {str(sp): int(cnt) for sp, cnt in split_rows}
+    total_all = sum(all_status_counts.values())
+
+    conds = list(base_conds)
     if split and split != "all":
-        filtered = [i for i in filtered if i.split == split]
+        conds.append(DatasetItem.split == split)
     if status and status != "all":
-        filtered = [i for i in filtered if i.status == status]
+        conds.append(DatasetItem.status == status)
     if q:
         ql = q.strip().lower()
-        filtered = [i for i in filtered if ql in i.filename.lower()]
+        if ql:
+            conds.append(func.lower(DatasetItem.filename).contains(ql, autoescape=True))
 
+    total_matched = int(
+        (await db.execute(select(func.count(DatasetItem.id)).where(*conds))).scalar_one() or 0
+    )
     offset = max(0, int(offset))
     limit = max(1, min(120, int(limit)))
-    page = [await _serialize_item(db, it) for it in filtered[offset : offset + limit]]
+    page_items = (
+        await db.execute(
+            select(DatasetItem)
+            .where(*conds)
+            .order_by(DatasetItem.id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    ann_ids = {it.current_annotation_id for it in page_items if it.current_annotation_id}
+    ann_map: dict[int, Annotation] = {}
+    if ann_ids:
+        ann_rows = (await db.execute(select(Annotation).where(Annotation.id.in_(ann_ids)))).scalars().all()
+        ann_map = {a.id: a for a in ann_rows}
+    page = [
+        _serialize_item_payload(it, ann_map.get(it.current_annotation_id) if it.current_annotation_id else None)
+        for it in page_items
+    ]
     return 200, {
         "ok": True,
         "dataset": _dataset_dict(ds, all_status_counts, split_counts=all_split_counts),
-        "total_all": len(all_items),
-        "total_matched": len(filtered),
+        "total_all": total_all,
+        "total_matched": total_matched,
         "offset": offset,
         "limit": limit,
         "items": page,
@@ -826,14 +906,15 @@ async def resolve_dataset_file_info(
             ctype = "image/png" if fpath.suffix.lower() == ".png" else "image/jpeg"
             return fpath, ctype, item.dataset_id
 
-    # Mask token lookup (22-hex sha256 of mask_rel_path)
-    anns = (await db.execute(select(Annotation).where(Annotation.mask_rel_path != ""))).scalars().all()
-    for ann in anns:
-        if hashlib.sha256(ann.mask_rel_path.encode("utf-8")).hexdigest()[:22] == tok:
-            mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
-            if mpath is not None and mpath.is_file():
-                owner_item = await db.get(DatasetItem, ann.item_id)
-                return mpath, "image/png", (owner_item.dataset_id if owner_item is not None else None)
+    # Mask token lookup (22-hex sha256 of mask_rel_path), indexed on annotations.mask_token
+    ann = (
+        await db.execute(select(Annotation).where(Annotation.mask_token == tok))
+    ).scalars().first()
+    if ann is not None and ann.mask_rel_path:
+        mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
+        if mpath is not None and mpath.is_file():
+            owner_item = await db.get(DatasetItem, ann.item_id)
+            return mpath, "image/png", (owner_item.dataset_id if owner_item is not None else None)
     return None, "", None
 
 
@@ -1118,6 +1199,7 @@ async def submit_annotation(
         boxes=clean_boxes,
         polygons=clean_polys,
         mask_rel_path=mask_rel,
+        mask_token=_mask_token_for(mask_rel),
         note=str(note or "").strip()[:500],
     )
     db.add(ann)
@@ -1302,6 +1384,7 @@ async def rollback_annotation(
         boxes=list(ann.boxes or []),
         polygons=list(ann.polygons or []),
         mask_rel_path=mask_rel,
+        mask_token=_mask_token_for(mask_rel),
         note=f"回滚自 v{target_version}",
     )
     db.add(new_ann)
@@ -2026,6 +2109,7 @@ async def import_legacy_datasets(db: AsyncSession, settings: Settings, *, actor:
                         boxes=boxes,
                         polygons=[],
                         mask_rel_path=mask_rel,
+                        mask_token=_mask_token_for(mask_rel),
                     )
                     db.add(ann)
                     await db.flush()
@@ -2041,7 +2125,8 @@ async def import_legacy_datasets(db: AsyncSession, settings: Settings, *, actor:
                 )
             ).scalar_one_or_none()
             if existing_rel is None:
-                zbytes = zpath.read_bytes()
+                zsize = zpath.stat().st_size
+                zsha = str(entry.get("zip_sha256") or _sha256_file(zpath))
                 db.add(
                     DatasetRelease(
                         dataset_id=ds_id,
@@ -2050,8 +2135,8 @@ async def import_legacy_datasets(db: AsyncSession, settings: Settings, *, actor:
                         split_counts=entry.get("splits") or {},
                         zip_filename=zname,
                         zip_rel_path=f"archives/{zname}",
-                        zip_sha256=str(entry.get("zip_sha256") or hashlib.sha256(zbytes).hexdigest()),
-                        zip_size_bytes=len(zbytes),
+                        zip_sha256=zsha,
+                        zip_size_bytes=zsize,
                         status="ready",
                         created_by=actor,
                     )
