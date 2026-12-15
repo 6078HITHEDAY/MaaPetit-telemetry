@@ -344,3 +344,60 @@ export function samplesExportUrl(
   if (opts.tokens && opts.tokens.length > 0) qs.set('tokens', opts.tokens.join(','));
   return `/api/samples/export?${qs.toString()}`;
 }
+
+const API_ERROR_MESSAGES: Record<string, string> = {
+  no_matching_items_for_export: '当前选择的标注状态与 Split 下没有可导出的样本，请勾选含样本的状态或先完成标注审核',
+  no_matching_samples: '当前筛选条件下没有可导出的原始样本',
+  release_tag_already_exists: '该版本标签已存在，请更换一个新的版本号（如 v1.1）',
+  invalid_version_tag: '版本号格式无效，仅支持字母、数字、点、下划线和短横线',
+  dataset_not_found: '未找到指定的数据集',
+  release_not_found: '未找到对应的版本快照记录',
+  release_archive_missing: '快照归档文件已丢失或尚未生成',
+  forbidden: '当前账号权限不足，无法执行此操作',
+  unauthorized: '登录状态已失效，请刷新页面重新登录',
+};
+
+export function friendlyApiError(codeOrMsg: string): string {
+  const key = String(codeOrMsg || '').trim();
+  return API_ERROR_MESSAGES[key] || key || '请求失败，请稍后重试';
+}
+
+export async function downloadFileFromApi(
+  url: string,
+  fallbackFilename: string,
+): Promise<{ ok: boolean; filename?: string; error?: string }> {
+  try {
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok) {
+      let errCode = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        errCode = String(body?.error || body?.detail || errCode);
+      } catch {
+        // non-JSON error body
+      }
+      return { ok: false, error: friendlyApiError(errCode) };
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    const plainMatch = cd.match(/filename="?([^";]+)"?/i);
+    const filename = utf8Match
+      ? decodeURIComponent(utf8Match[1])
+      : plainMatch
+        ? plainMatch[1]
+        : fallbackFilename;
+
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    return { ok: true, filename };
+  } catch (err: any) {
+    return { ok: false, error: friendlyApiError(err?.message || '网络异常，下载失败') };
+  }
+}

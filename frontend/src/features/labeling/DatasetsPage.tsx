@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   api,
   datasetExportUrl,
+  downloadFileFromApi,
   fmtBytes,
   fmtEpoch,
   fmtNum,
+  friendlyApiError,
   samplesExportUrl,
 } from '../../api/client';
 import type { DatasetInfo, DatasetReleaseInfo } from '../../api/types';
@@ -30,6 +32,8 @@ const STATUS_OPTIONS = [
   { id: 'in_review', label: '待审核' },
   { id: 'annotating', label: '标注中' },
   { id: 'ai_draft', label: 'AI 预标注' },
+  { id: 'rejected', label: '需修改' },
+  { id: 'pending', label: '未标注' },
 ];
 
 const SPLIT_OPTIONS = ['train', 'val', 'test', 'val_corners'];
@@ -57,8 +61,10 @@ export function DatasetsPage() {
   const [versionTag, setVersionTag] = useState('v1.0');
   const [releaseError, setReleaseError] = useState('');
   const [releaseToast, setReleaseToast] = useState('');
+  const [downloadingKey, setDownloadingKey] = useState('');
   const [copiedSha, setCopiedSha] = useState('');
   const [confirmDelReleaseId, setConfirmDelReleaseId] = useState<number | null>(null);
+  const lastAutoDsRef = useRef('');
 
   // Raw sample export filters inside export tab
   const [rawTriageStatus, setRawTriageStatus] = useState('keep');
@@ -72,6 +78,8 @@ export function DatasetsPage() {
 
   const datasets: DatasetInfo[] = dsQ.data?.datasets || [];
   const releases: DatasetReleaseInfo[] = releasesQ.data?.releases || [];
+  const isRawSource = exportSource === '__raw__';
+  const activeDs = datasets.find((d) => d.id === exportSource);
 
   useEffect(() => {
     const qds = params.get('dataset');
@@ -81,6 +89,40 @@ export function DatasetsPage() {
       setExportSource(datasets[0].id);
     }
   }, [datasets, exportSource, params]);
+
+  // Smart default status selection & cleanup whenever active export dataset loads or switches
+  useEffect(() => {
+    if (!activeDs || lastAutoDsRef.current === activeDs.id) return;
+    lastAutoDsRef.current = activeDs.id;
+    const sc = activeDs.status_counts || {};
+    if ((sc.approved ?? 0) > 0) {
+      setExportStatuses(['approved']);
+    } else {
+      const nonZero = STATUS_OPTIONS.filter((s) => (sc[s.id] ?? 0) > 0).map((s) => s.id);
+      setExportStatuses(nonZero.length > 0 ? nonZero : ['approved']);
+    }
+    setExportSplits([]);
+    setReleaseError('');
+  }, [activeDs]);
+
+  // Auto-suggest next unused versionTag for current dataset
+  useEffect(() => {
+    if (!exportSource || exportSource === '__raw__') return;
+    const used = new Set(releases.filter((r) => r.dataset_id === exportSource).map((r) => r.version_tag));
+    if (used.size === 0) {
+      if (used.has(versionTag)) setVersionTag('v1.0');
+      return;
+    }
+    if (!versionTag || used.has(versionTag)) {
+      for (let i = 0; i < 50; i++) {
+        const cand = `v1.${i}`;
+        if (!used.has(cand)) {
+          setVersionTag(cand);
+          break;
+        }
+      }
+    }
+  }, [exportSource, releases, versionTag]);
 
   const setTab = (next: DataTab, dsId?: string) => {
     const n = new URLSearchParams();
@@ -120,7 +162,7 @@ export function DatasetsPage() {
       api.createDatasetRelease(exportSource, {
         version_tag: versionTag.trim(),
         export_format: exportFormat,
-        include_statuses: exportStatuses.length > 0 ? exportStatuses : ['approved'],
+        include_statuses: exportStatuses,
         splits: exportSplits,
       }),
     onSuccess: (res) => {
@@ -130,7 +172,7 @@ export function DatasetsPage() {
       qc.invalidateQueries({ queryKey: ['datasets'] });
       qc.invalidateQueries({ queryKey: ['all-dataset-releases'] });
     },
-    onError: (err: any) => setReleaseError(err?.data?.error || err?.message || '发布失败'),
+    onError: (err: any) => setReleaseError(friendlyApiError(err?.data?.error || err?.message || '发布失败')),
   });
 
   const delReleaseMut = useMutation({
@@ -155,24 +197,53 @@ export function DatasetsPage() {
   }, [datasets, releases.length]);
 
   const toggleStatus = (id: string) => {
+    setReleaseError('');
     setExportStatuses((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const toggleSplit = (sp: string) => {
+    setReleaseError('');
     setExportSplits((prev) => (prev.includes(sp) ? prev.filter((x) => x !== sp) : [...prev, sp]));
   };
 
-  const isRawSource = exportSource === '__raw__';
-  const activeDs = datasets.find((d) => d.id === exportSource);
+  const selectedStatusCount = useMemo(() => {
+    if (!activeDs) return 0;
+    return exportStatuses.reduce((acc, st) => acc + (activeDs.status_counts?.[st] ?? 0), 0);
+  }, [activeDs, exportStatuses]);
+
+  const selectedSplitCount = useMemo(() => {
+    if (!activeDs) return 0;
+    if (exportSplits.length === 0) return activeDs.total_items;
+    return exportSplits.reduce((acc, sp) => acc + (activeDs.split_counts?.[sp] ?? 0), 0);
+  }, [activeDs, exportSplits]);
+
+  const canExportDataset = Boolean(
+    activeDs && exportStatuses.length > 0 && selectedStatusCount > 0 && selectedSplitCount > 0,
+  );
+
   const directExportHref = !isRawSource && exportSource
     ? datasetExportUrl(exportSource, {
         format: exportFormat,
-        statuses: exportStatuses.length > 0 ? exportStatuses : ['approved'],
+        statuses: exportStatuses,
         splits: exportSplits,
       })
     : '';
   const rawZipHref = samplesExportUrl({ format: 'zip', triageStatus: rawTriageStatus, scene: rawScene.trim() });
   const rawCsvHref = samplesExportUrl({ format: 'csv', triageStatus: rawTriageStatus, scene: rawScene.trim() });
+
+  const handleDownload = async (key: string, url: string, fallbackName: string) => {
+    if (!url || downloadingKey) return;
+    setReleaseError('');
+    setDownloadingKey(key);
+    const res = await downloadFileFromApi(url, fallbackName);
+    setDownloadingKey('');
+    if (!res.ok) {
+      setReleaseError(res.error || '下载失败');
+      return;
+    }
+    setReleaseToast(`已开始下载 ${res.filename}`);
+    window.setTimeout(() => setReleaseToast(''), 3000);
+  };
 
   return (
     <div className="space-y-10">
@@ -423,7 +494,33 @@ export function DatasetsPage() {
               <>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="space-y-2">
-                    <div className="text-[13px] font-medium text-[var(--ink-muted)]">包含标注状态</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-[var(--ink-muted)]">包含标注状态</span>
+                      <div className="flex items-center gap-2 text-[12px]">
+                        <button
+                          type="button"
+                          className="text-[#0071E3] hover:underline cursor-pointer"
+                          onClick={() => {
+                            setReleaseError('');
+                            setExportStatuses(['approved']);
+                          }}
+                        >
+                          仅已通过
+                        </button>
+                        <button
+                          type="button"
+                          className="text-[#0071E3] hover:underline cursor-pointer"
+                          onClick={() => {
+                            setReleaseError('');
+                            const sc = activeDs.status_counts || {};
+                            const nonZero = STATUS_OPTIONS.filter((s) => (sc[s.id] ?? 0) > 0).map((s) => s.id);
+                            setExportStatuses(nonZero);
+                          }}
+                        >
+                          全选有样本状态
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-wrap gap-2">
                       {STATUS_OPTIONS.map((st) => {
                         const checked = exportStatuses.includes(st.id);
@@ -474,12 +571,36 @@ export function DatasetsPage() {
                   </div>
                 </div>
 
+                {!canExportDataset && (
+                  <div className="px-4 py-3 rounded-[12px] bg-[#FFFBEB] text-[#B45309] text-[13px] flex flex-wrap items-center justify-between gap-3">
+                    <span>
+                      当前筛选条件下匹配 0 张样本，无法导出或发布。请勾选含样本的状态，或前往「整理样本」先批量通过审核。
+                    </span>
+                    <button
+                      type="button"
+                      className="underline font-medium cursor-pointer"
+                      onClick={() => navigate(`/datasets/${encodeURIComponent(activeDs.id)}/organize`)}
+                    >
+                      前往整理样本
+                    </button>
+                  </div>
+                )}
+
                 <div className="pt-4 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-4">
                   <div className="flex flex-wrap items-center gap-3">
-                    <a href={directExportHref} className="mp-btn no-underline">
+                    <button
+                      type="button"
+                      className="mp-btn"
+                      disabled={!canExportDataset || downloadingKey === 'adhoc'}
+                      onClick={() =>
+                        void handleDownload('adhoc', directExportHref, `${activeDs.id}-${exportFormat}.zip`)
+                      }
+                    >
                       <AppIcon name="download" />
-                      <span>立即导出下载 ({exportFormat})</span>
-                    </a>
+                      <span>
+                        {downloadingKey === 'adhoc' ? '正在打包...' : `立即导出下载 (${exportFormat})`}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       className="mp-btn"
@@ -487,13 +608,18 @@ export function DatasetsPage() {
                     >
                       去整理此数据集 Split
                     </button>
+                    {canExportDataset && (
+                      <span className="text-[12px] text-[var(--ink-muted)] num">
+                        当前状态共 {selectedStatusCount} 张可打包样本
+                      </span>
+                    )}
                   </div>
 
                   <form
                     className="flex flex-wrap items-center gap-2.5"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (versionTag.trim()) releaseMut.mutate();
+                      if (canExportDataset && versionTag.trim()) releaseMut.mutate();
                     }}
                   >
                     <input
@@ -507,9 +633,9 @@ export function DatasetsPage() {
                     <button
                       type="submit"
                       className="mp-btn mp-btn-primary h-9 px-4"
-                      disabled={releaseMut.isPending || !versionTag.trim()}
+                      disabled={!canExportDataset || releaseMut.isPending || !versionTag.trim()}
                     >
-                      发布正式快照
+                      {releaseMut.isPending ? '发布中...' : '发布正式快照'}
                     </button>
                   </form>
                 </div>
@@ -536,13 +662,23 @@ export function DatasetsPage() {
                     value={rawScene}
                     onChange={(e) => setRawScene(e.target.value)}
                   />
-                  <a href={rawZipHref} className="mp-btn mp-btn-primary no-underline">
+                  <button
+                    type="button"
+                    className="mp-btn mp-btn-primary"
+                    disabled={downloadingKey === 'raw-zip'}
+                    onClick={() => void handleDownload('raw-zip', rawZipHref, 'maapetit_samples.zip')}
+                  >
                     <AppIcon name="download" color="#FFFFFF" />
-                    <span>下载样本图片包 (ZIP)</span>
-                  </a>
-                  <a href={rawCsvHref} className="mp-btn no-underline">
-                    <span>导出样本清单 (CSV)</span>
-                  </a>
+                    <span>{downloadingKey === 'raw-zip' ? '打包中...' : '下载样本图片包 (ZIP)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mp-btn"
+                    disabled={downloadingKey === 'raw-csv'}
+                    onClick={() => void handleDownload('raw-csv', rawCsvHref, 'samples_manifest.csv')}
+                  >
+                    <span>{downloadingKey === 'raw-csv' ? '导出中...' : '导出样本清单 (CSV)'}</span>
+                  </button>
                 </div>
               </div>
             ) : null}
@@ -627,13 +763,21 @@ export function DatasetsPage() {
                   align: 'right',
                   render: (r) => (
                     <div className="inline-flex items-center gap-2">
-                      <a
-                        href={`/api/datasets/${encodeURIComponent(r.dataset_id)}/releases/${r.id}/download`}
-                        className="mp-btn h-8 px-3 text-[12px] no-underline"
+                      <button
+                        type="button"
+                        className="mp-btn h-8 px-3 text-[12px]"
+                        disabled={downloadingKey === `rel-${r.id}`}
+                        onClick={() =>
+                          void handleDownload(
+                            `rel-${r.id}`,
+                            `/api/datasets/${encodeURIComponent(r.dataset_id)}/releases/${r.id}/download`,
+                            r.zip_filename || `${r.dataset_id}-${r.version_tag}.zip`,
+                          )
+                        }
                       >
                         <AppIcon name="download" />
-                        <span>下载 ZIP</span>
-                      </a>
+                        <span>{downloadingKey === `rel-${r.id}` ? '下载中...' : '下载 ZIP'}</span>
+                      </button>
                       {confirmDelReleaseId === r.id ? (
                         <button
                           type="button"

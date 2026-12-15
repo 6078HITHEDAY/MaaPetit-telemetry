@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { api, fmtNum, samplesExportUrl } from '../../api/client';
+import { api, downloadFileFromApi, fmtNum, samplesExportUrl } from '../../api/client';
 import type { SampleItem } from '../../api/types';
 import { AppIcon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
@@ -19,6 +19,8 @@ export function CurationPage({ embedded = false }: { embedded?: boolean }) {
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [targetDataset, setTargetDataset] = useState('');
   const [targetSplit, setTargetSplit] = useState('train');
+  const [exportMsg, setExportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [downloadingFmt, setDownloadingFmt] = useState('');
 
   const qc = useQueryClient();
 
@@ -148,6 +150,20 @@ export function CurationPage({ embedded = false }: { embedded?: boolean }) {
     tokens: selectedTokens.length > 0 ? selectedTokens : undefined,
   });
 
+  const triggerSampleDownload = async (fmt: 'zip' | 'csv', url: string, fallbackName: string) => {
+    if (downloadingFmt) return;
+    setExportMsg(null);
+    setDownloadingFmt(fmt);
+    const res = await downloadFileFromApi(url, fallbackName);
+    setDownloadingFmt('');
+    if (!res.ok) {
+      setExportMsg({ ok: false, text: res.error || '导出失败' });
+      return;
+    }
+    setExportMsg({ ok: true, text: `已开始下载 ${res.filename}` });
+    window.setTimeout(() => setExportMsg(null), 2600);
+  };
+
   return (
     <div className={embedded ? 'space-y-8' : 'space-y-12'}>
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -193,15 +209,43 @@ export function CurationPage({ embedded = false }: { embedded?: boolean }) {
               </button>
             </>
           )}
-          <a href={sampleZipHref} className="mp-btn no-underline">
+          <button
+            type="button"
+            className="mp-btn"
+            disabled={downloadingFmt === 'zip'}
+            onClick={() => void triggerSampleDownload('zip', sampleZipHref, 'maapetit_samples.zip')}
+          >
             <AppIcon name="download" />
-            <span>{selectedTokens.length > 0 ? `导出所选 ZIP (${selectedTokens.length})` : '导出样本 ZIP'}</span>
-          </a>
-          <a href={sampleCsvHref} className="mp-btn no-underline">
-            <span>导出清单 CSV</span>
-          </a>
+            <span>
+              {downloadingFmt === 'zip'
+                ? '打包中...'
+                : selectedTokens.length > 0
+                  ? `导出所选 ZIP (${selectedTokens.length})`
+                  : '导出样本 ZIP'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="mp-btn"
+            disabled={downloadingFmt === 'csv'}
+            onClick={() => void triggerSampleDownload('csv', sampleCsvHref, 'samples_manifest.csv')}
+          >
+            <span>{downloadingFmt === 'csv' ? '导出中...' : '导出清单 CSV'}</span>
+          </button>
         </div>
       </div>
+
+      {exportMsg && (
+        <div
+          className={`px-4 py-3 rounded-[12px] text-[13px] ${
+            exportMsg.ok
+              ? 'bg-[#F0FDF4] text-[#15803D]'
+              : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+          }`}
+        >
+          {exportMsg.text}
+        </div>
+      )}
 
       {mode === 'queue' && (
         <>
