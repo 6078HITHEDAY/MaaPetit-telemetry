@@ -7,7 +7,7 @@ import json
 import secrets
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
 from sqlalchemy import select
@@ -116,6 +116,25 @@ class GitHubService:
             return False
         return verify_token(self.settings.session_secret, state_param) is not None
 
+    def _fallback_candidates(self, url: str) -> list[tuple[str, bool]]:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if host == "api.github.com":
+            fallback_ips = GITHUB_API_FALLBACK_IPS
+        elif host == "github.com":
+            fallback_ips = GITHUB_WEB_FALLBACK_IPS
+        else:
+            fallback_ips = ()
+        if not fallback_ips:
+            return [(url, False)]
+        candidates = [(url, False)]
+        for ip in fallback_ips:
+            netloc = f"{ip}:{parts.port}" if parts.port else ip
+            candidates.append(
+                (urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment)), True)
+            )
+        return candidates
+
     async def _request_json(
         self,
         url: str,
@@ -142,15 +161,49 @@ class GitHubService:
                 target_url = f"{relay_url}/{url[len('https://github.com/'):]}"
             req_headers["X-Relay-Token"] = relay_tok
 
-        if self._http_client is not None:
-            resp = await self._http_client.request(method, target_url, headers=req_headers, data=data, timeout=timeout)
+        candidates = self._fallback_candidates(target_url)
+        original_host = (urlsplit(target_url).hostname or "").lower()
+        last_exc: Exception | None = None
+        for candidate_url, is_fallback in candidates:
+            attempt_headers = dict(req_headers)
+            extensions: dict[str, Any] | None = None
+            if is_fallback:
+                attempt_headers["Host"] = original_host
+                extensions = {"sni_hostname": original_host}
+            try:
+                if self._http_client is not None:
+                    resp = await self._http_client.request(
+                        method,
+                        candidate_url,
+                        headers=attempt_headers,
+                        data=data,
+                        timeout=timeout,
+                        extensions=extensions,
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        resp = await client.request(
+                            method,
+                            candidate_url,
+                            headers=attempt_headers,
+                            data=data,
+                            extensions=extensions,
+                        )
+            except httpx.TransportError as exc:
+                last_exc = exc
+                continue
+            if resp.status_code in (502, 503, 504) and is_fallback is False and len(candidates) > 1:
+                last_exc = httpx.HTTPStatusError(
+                    f"github_gateway_error:{resp.status_code}",
+                    request=resp.request,
+                    response=resp,
+                )
+                continue
             resp.raise_for_status()
             return resp.json()
-
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.request(method, target_url, headers=req_headers, data=data)
-            resp.raise_for_status()
-            return resp.json()
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("github_request_failed")
 
     async def _gh_api_get(self, path: str, token: str = "") -> Any:
         use_tok = token or self.settings.github_api_token.strip()
