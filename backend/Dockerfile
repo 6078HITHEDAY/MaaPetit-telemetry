@@ -4,8 +4,8 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir uv
 
-COPY pyproject.toml ./
-RUN uv sync --python 3.12 --no-dev
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --python 3.12 --no-dev
 
 COPY alembic.ini ./
 COPY alembic ./alembic

@@ -12,6 +12,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import tempfile
 from typing import Any
 import yaml
 import zipfile
@@ -1655,6 +1656,17 @@ async def _write_dataset_archive_to_zip(
     return sum(split_counts.values()), dict(split_counts)
 
 
+def _sha256_file_and_size(path: Path) -> tuple[str, int]:
+    """Stream-hash a file in 1 MiB chunks so large archives never load into memory."""
+    h = hashlib.sha256()
+    total = 0
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+            total += len(chunk)
+    return h.hexdigest(), total
+
+
 async def build_dataset_release(
     db: AsyncSession,
     settings: Settings,
@@ -1705,8 +1717,7 @@ async def build_dataset_release(
         zip_path.unlink(missing_ok=True)
         return 400, {"ok": False, "error": "no_matching_items_for_export"}
 
-    raw_zip = zip_path.read_bytes()
-    zsha = hashlib.sha256(raw_zip).hexdigest()
+    zsha, zsize = _sha256_file_and_size(zip_path)
     rel_row = DatasetRelease(
         dataset_id=ds.id,
         version_tag=vtag,
@@ -1715,7 +1726,7 @@ async def build_dataset_release(
         zip_filename=zip_filename,
         zip_rel_path=zip_rel_path,
         zip_sha256=zsha,
-        zip_size_bytes=len(raw_zip),
+        zip_size_bytes=zsize,
         status="ready",
         created_by=actor.lower(),
     )
@@ -1744,37 +1755,44 @@ async def export_dataset_adhoc(
     splits: list[str] | None = None,
     actor: str,
     actor_tier: str,
-) -> tuple[int, bytes | dict[str, Any], str]:
+) -> tuple[int, Path | dict[str, Any], str]:
     ds = await db.get(Dataset, dataset_id.strip())
     if ds is None:
         return 404, {"ok": False, "error": "dataset_not_found"}, ""
     fmt = export_format if export_format in VALID_EXPORT_FORMATS else "standard"
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        total_cnt, split_counts = await _write_dataset_archive_to_zip(
-            db,
-            settings,
-            ds,
-            zf,
-            version_tag=f"adhoc-{fmt}",
-            export_format=fmt,
-            include_statuses=include_statuses or ["approved"],
-            splits=splits,
-        )
-    if total_cnt == 0:
-        return 400, {"ok": False, "error": "no_matching_items_for_export"}, ""
+    tmp_f = tempfile.NamedTemporaryFile(prefix="mp_ds_export_", suffix=".zip", delete=False)
+    tmp_path = Path(tmp_f.name)
+    tmp_f.close()
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            total_cnt, split_counts = await _write_dataset_archive_to_zip(
+                db,
+                settings,
+                ds,
+                zf,
+                version_tag=f"adhoc-{fmt}",
+                export_format=fmt,
+                include_statuses=include_statuses or ["approved"],
+                splits=splits,
+            )
+        if total_cnt == 0:
+            tmp_path.unlink(missing_ok=True)
+            return 400, {"ok": False, "error": "no_matching_items_for_export"}, ""
 
-    await record_audit(
-        db,
-        actor=actor,
-        actor_tier=actor_tier,
-        category="dataset",
-        action="export_adhoc",
-        target=ds.id,
-        detail={"format": fmt, "items": total_cnt, "splits": split_counts},
-        commit=True,
-    )
-    return 200, buf.getvalue(), f"{ds.id}-{fmt}.zip"
+        await record_audit(
+            db,
+            actor=actor,
+            actor_tier=actor_tier,
+            category="dataset",
+            action="export_adhoc",
+            target=ds.id,
+            detail={"format": fmt, "items": total_cnt, "splits": split_counts},
+            commit=True,
+        )
+        return 200, tmp_path, f"{ds.id}-{fmt}.zip"
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 async def delete_dataset_release(
@@ -1826,7 +1844,7 @@ async def export_samples_archive(
     tokens: list[str] | None = None,
     actor: str,
     actor_tier: str,
-) -> tuple[int, bytes | dict[str, Any], str]:
+) -> tuple[int, Path | bytes | dict[str, Any], str]:
     stmt = select(RawSample).order_by(desc(RawSample.id))
     clean_toks = [t.strip() for t in (tokens or []) if t.strip()]
     if clean_toks:
@@ -1862,27 +1880,33 @@ async def export_samples_archive(
     if fmt == "csv":
         return 200, csv_buf.getvalue().encode("utf-8"), "samples_manifest.csv"
 
-    zip_buf = io.BytesIO()
-    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("samples_manifest.csv", csv_buf.getvalue())
-        zf.writestr(
-            "manifest.json",
-            json.dumps(
-                {
-                    "total_samples": len(rows),
-                    "triage_status": triage_status,
-                    "scene": scene,
-                    "lighting": lighting,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ) + "\n",
-        )
-        for r in rows:
-            fpath = safe_resolve_under(Path(settings.samples_dir), r.rel_path)
-            if fpath is not None and fpath.is_file():
-                zf.write(fpath, arcname=f"images/{r.scene}/{r.token}{fpath.suffix.lower()}")
-    return 200, zip_buf.getvalue(), "maapetit_samples.zip"
+    tmp_f = tempfile.NamedTemporaryFile(prefix="mp_samples_export_", suffix=".zip", delete=False)
+    tmp_path = Path(tmp_f.name)
+    tmp_f.close()
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("samples_manifest.csv", csv_buf.getvalue())
+            zf.writestr(
+                "manifest.json",
+                json.dumps(
+                    {
+                        "total_samples": len(rows),
+                        "triage_status": triage_status,
+                        "scene": scene,
+                        "lighting": lighting,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ) + "\n",
+            )
+            for r in rows:
+                fpath = safe_resolve_under(Path(settings.samples_dir), r.rel_path)
+                if fpath is not None and fpath.is_file():
+                    zf.write(fpath, arcname=f"images/{r.scene}/{r.token}{fpath.suffix.lower()}")
+        return 200, tmp_path, "maapetit_samples.zip"
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 async def import_legacy_datasets(db: AsyncSession, settings: Settings, *, actor: str = "system") -> dict[str, Any]:

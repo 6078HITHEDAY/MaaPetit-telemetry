@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 import httpx
 
 from app.api import admin, auth, curation, datasets, diagnostics, mcp_routes, telemetry
 from app.core.config import Settings, get_settings
+from app.core.security import safe_resolve_under
 from app.db.base import Base
 from app.db.session import create_engine_and_sessionmaker
 from app.services.github_service import GitHubService
@@ -76,6 +80,25 @@ def create_app(
     app.include_router(datasets.router)
     app.include_router(mcp_routes.router)
     app.include_router(admin.router)
+
+    if cfg.static_dir is not None:
+        static_root = Path(cfg.static_dir)
+        index_html = static_root / "index.html"
+        if index_html.is_file():
+            assets_dir = static_root / "assets"
+            if assets_dir.is_dir():
+                app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
+
+            @app.get("/{full_path:path}", include_in_schema=False)
+            async def spa_fallback(full_path: str) -> FileResponse:
+                clean = full_path.lstrip("/")
+                if clean == "api" or clean.startswith("api/"):
+                    raise HTTPException(status_code=404, detail="not_found")
+                if clean:
+                    candidate = safe_resolve_under(static_root, clean)
+                    if candidate is not None and candidate.is_file():
+                        return FileResponse(path=candidate)
+                return FileResponse(path=index_html)
 
     return app
 

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from app.core.config import Settings, get_settings
 from app.core.security import safe_resolve_under
@@ -82,6 +83,10 @@ async def api_samples_duplicates(
     return await find_sample_duplicates(db, max_hamming=max_hamming, limit=limit)
 
 
+def _cleanup_temp_file(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
 @router.get("/export")
 async def api_samples_export(
     format: str = Query("zip"),
@@ -105,14 +110,20 @@ async def api_samples_export(
         actor=user["login"],
         actor_tier=user["tier"],
     )
-    if code != 200 or not isinstance(data_or_err, (bytes, bytearray)):
-        return JSONResponse(status_code=code, content=data_or_err)
-    media = "text/csv; charset=utf-8" if fname.endswith(".csv") else "application/zip"
-    return Response(
-        content=bytes(data_or_err),
-        media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-    )
+    if code == 200 and isinstance(data_or_err, Path):
+        return FileResponse(
+            path=data_or_err,
+            filename=fname,
+            media_type="application/zip",
+            background=BackgroundTask(_cleanup_temp_file, data_or_err),
+        )
+    if code == 200 and isinstance(data_or_err, (bytes, bytearray)):
+        return Response(
+            content=bytes(data_or_err),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    return JSONResponse(status_code=code, content=data_or_err)
 
 
 @router.get("/image")

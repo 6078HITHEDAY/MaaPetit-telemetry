@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from app.core.config import Settings, get_settings
 from app.core.security import safe_resolve_under
@@ -293,6 +294,10 @@ async def api_dataset_auto_split(
     return JSONResponse(status_code=code, content=payload)
 
 
+def _cleanup_temp_file(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
 @router.get("/{dataset_id}/export")
 async def api_dataset_adhoc_export(
     dataset_id: str,
@@ -315,12 +320,13 @@ async def api_dataset_adhoc_export(
         actor=user["login"],
         actor_tier=user["tier"],
     )
-    if code != 200 or not isinstance(data_or_err, (bytes, bytearray)):
+    if code != 200 or not isinstance(data_or_err, Path):
         return JSONResponse(status_code=code, content=data_or_err)
-    return Response(
-        content=bytes(data_or_err),
+    return FileResponse(
+        path=data_or_err,
+        filename=fname,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        background=BackgroundTask(_cleanup_temp_file, data_or_err),
     )
 
 

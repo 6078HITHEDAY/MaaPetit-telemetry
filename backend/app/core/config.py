@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     bundles_dir: Path = Path("/var/lib/maapetit-telemetry/files")
     datasets_dir: Path = Path("/var/lib/maapetit-telemetry/datasets")
     data_dir: Path = Path("/var/lib/maapetit-telemetry/state")
+    static_dir: Path | None = None
 
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     glitchtip: GlitchTipConfig = Field(default_factory=GlitchTipConfig)

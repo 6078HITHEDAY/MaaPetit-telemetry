@@ -2,22 +2,66 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, rewrite/v3]
   pull_request:
 
 jobs:
-  backend:
-    name: Backend Tests (Python stdlib)
+  backend-sqlite:
+    name: Backend Migration SQL & SQLite Suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Syntax check
-        run: python -m py_compile server/*.py
-      - name: Run unit tests
-        run: python server/test_backend.py
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        run: uv --directory backend sync --frozen --python 3.12 --extra dev
+      - name: Verify Alembic upgrade & downgrade SQL
+        run: |
+          uv --directory backend run --python 3.12 alembic upgrade head --sql >/dev/null
+          uv --directory backend run --python 3.12 alembic downgrade head:base --sql >/dev/null
+      - name: Run pytest (SQLite)
+        run: uv --directory backend run --python 3.12 pytest -v
+
+  backend-postgres:
+    name: Backend PostgreSQL 16 Migrations & Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: maapetit_test
+          POSTGRES_USER: maapetit
+          POSTGRES_PASSWORD: maapetit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U maapetit -d maapetit_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install backend dependencies
+        run: uv --directory backend sync --frozen --python 3.12 --extra dev
+      - name: Run Alembic upgrade -> downgrade -> upgrade on PostgreSQL 16
+        env:
+          MP_DATABASE_URL: postgresql+asyncpg://maapetit:maapetit@127.0.0.1:5432/maapetit_test
+        run: |
+          uv --directory backend run --python 3.12 alembic upgrade head
+          uv --directory backend run --python 3.12 alembic downgrade base
+          uv --directory backend run --python 3.12 alembic upgrade head
+      - name: Run pytest against PostgreSQL 16
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://maapetit:maapetit@127.0.0.1:5432/maapetit_test
+        run: uv --directory backend run --python 3.12 pytest -v
 
   frontend:
     name: Frontend Typecheck & Build
@@ -31,8 +75,8 @@ jobs:
         with:
           node-version: "22"
           cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm --dir web install --frozen-lockfile
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
       - name: Typecheck & build
-        run: pnpm --dir web run build
+        run: pnpm --dir frontend run build

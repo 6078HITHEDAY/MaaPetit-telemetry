@@ -486,3 +486,41 @@ async def test_unified_organization_and_multi_format_export(test_env):
     all_rels_after = (await client.get("/api/datasets/releases", cookies=l3_cookies)).json()["releases"]
     assert all(r["id"] != rel_id for r in all_rels_after)
 
+
+@pytest.mark.asyncio
+async def test_streaming_export_cleanup_and_spa_fallback(tmp_path, monkeypatch):
+    import glob
+    from fastapi.testclient import TestClient
+    from app.core.config import Settings
+    from app.main import create_app
+
+    export_tmp = tmp_path / "export_tmp"
+    export_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(export_tmp))
+
+    static_dir = tmp_path / "dist"
+    (static_dir / "assets").mkdir(parents=True)
+    (static_dir / "index.html").write_text("<html><body>SPA_INDEX</body></html>", encoding="utf-8")
+    (static_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    cfg = Settings(
+        database_url="sqlite+aiosqlite:///:memory:",
+        static_dir=static_dir,
+        enable_network_sync=False,
+        dev_bypass_login="architect9331",
+        dev_bypass_tier="owner",
+    )
+    app = create_app(cfg, auto_create_tables=True)
+    with TestClient(app) as tc:
+        assert tc.get("/health").status_code == 200
+        r_idx = tc.get("/datasets/fish_det_v1/label")
+        assert r_idx.status_code == 200 and "SPA_INDEX" in r_idx.text
+        r_mcp_page = tc.get("/mcp")
+        assert r_mcp_page.status_code == 200 and "SPA_INDEX" in r_mcp_page.text
+        assert tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+        r_asset = tc.get("/assets/app.js")
+        assert r_asset.status_code == 200 and "console.log" in r_asset.text
+        assert tc.get("/api/notfound").status_code == 404
+        assert glob.glob(str(export_tmp / "mp_*_export_*.zip")) == []
+
+

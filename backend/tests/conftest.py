@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +11,13 @@ from asgi_lifespan import LifespanManager
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 
 from app.core.config import FeedbackConfig, GlitchTipConfig, Settings
+from app.db.base import Base
 from app.main import create_app
 from app.services.auth_service import SESSION_COOKIE, issue_session_token, mutate_roster
+from app.services.github_service import GitHubService
 
 
 def _make_mock_transport() -> httpx.MockTransport:
@@ -182,9 +186,12 @@ async def test_env(tmp_path: Path):
         encoding="utf-8",
     )
 
+    test_db_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    is_pg = bool(test_db_url)
+
     settings = Settings(
         public_origin="https://telemetry.maapetit.com",
-        database_url="sqlite+aiosqlite:///:memory:",
+        database_url=test_db_url or "sqlite+aiosqlite:///:memory:",
         owner_logins=["architect9331"],
         session_secret="test-secret-key-64-hex-00112233445566778899aabbccddeeff",
         github_client_id="cid_test",
@@ -201,9 +208,17 @@ async def test_env(tmp_path: Path):
     )
 
     mock_http = httpx.AsyncClient(transport=_make_mock_transport())
-    app = create_app(settings, http_client=mock_http, auto_create_tables=True)
+    app = create_app(settings, http_client=mock_http, auto_create_tables=not is_pg)
 
     async with LifespanManager(app):
+        if is_pg:
+            async with app.state.engine.begin() as conn:
+                tbls = ", ".join(f'"{t.name}"' for t in reversed(Base.metadata.sorted_tables))
+                if tbls:
+                    await conn.execute(text(f"TRUNCATE TABLE {tbls} RESTART IDENTITY CASCADE"))
+            async with app.state.session_factory() as db:
+                await GitHubService(settings, http_client=mock_http).seed_official_releases(db)
+
         async with app.state.session_factory() as db:
             await mutate_roster(db, settings, actor="architect9331", action="set_tier", login="alice_maint", tier="maintainer", note="L3")
             await mutate_roster(db, settings, actor="architect9331", action="set_tier", login="bob_core", tier="core", note="L2")
