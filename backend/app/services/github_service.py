@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.rbac import REPO_ROLE_RANK, normalize_repo_role
 from app.core.security import sign_token, verify_token
 from app.db.base import utcnow
 from app.db.models import GitHubCandidate, OfficialRelease
@@ -158,7 +159,7 @@ class GitHubService:
             headers["Authorization"] = f"Bearer {use_tok}"
         return await self._request_json(f"https://api.github.com{path}", headers=headers)
 
-    async def exchange_code_for_user(self, code: str) -> dict[str, Any]:
+    async def exchange_code_for_user_with_token(self, code: str) -> tuple[dict[str, Any], str]:
         tok_data = await self._request_json(
             "https://github.com/login/oauth/access_token",
             method="POST",
@@ -188,7 +189,24 @@ class GitHubService:
             "avatar_url": str(profile.get("avatar_url") or ""),
             "profile_url": str(profile.get("html_url") or f"https://github.com/{login}"),
             "email": str(profile.get("email") or ""),
-        }
+        }, access_token
+
+    async def exchange_code_for_user(self, code: str) -> dict[str, Any]:
+        profile, _ = await self.exchange_code_for_user_with_token(code)
+        return profile
+
+    async def lookup_collaborator_role(self, login: str) -> str:
+        """Query exact collaborator role for `login` when `github_api_token` is configured."""
+        norm = str(login or "").strip().lower()
+        if not norm or not self.settings.github_api_token.strip():
+            return ""
+        try:
+            data = await self._gh_api_get(f"/repos/{self.settings.repo}/collaborators/{norm}/permission")
+        except Exception:
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        return normalize_repo_role(str(data.get("role_name") or data.get("permission") or ""))
 
     async def seed_official_releases(self, db: AsyncSession) -> int:
         existing = {
@@ -272,10 +290,11 @@ class GitHubService:
         total = len((await db.execute(select(OfficialRelease.version))).all())
         return {"ok": err == "", "added": added, "updated": updated, "total": total, "error": err}
 
-    async def sync_repo_candidates(self, db: AsyncSession) -> dict[str, Any]:
+    async def sync_repo_candidates(self, db: AsyncSession, *, user_token: str = "") -> dict[str, Any]:
         """Fetch repo contributors, collaborators, and PR authors into `github_candidates`."""
         merged: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
+        public_tok = "" if self.settings.github_api_token.strip() else user_token.strip()
 
         def _ensure(login: str, github_id: int | None = None, avatar_url: str = "") -> dict[str, Any]:
             slot = merged.setdefault(
@@ -285,6 +304,7 @@ class GitHubService:
                     "avatar_url": avatar_url,
                     "is_contributor": False,
                     "is_collaborator": False,
+                    "repo_role": "",
                     "is_pr_author": False,
                     "contributions": 0,
                 },
@@ -296,8 +316,13 @@ class GitHubService:
             return slot
 
         try:
-            contribs = await self._gh_api_get(f"/repos/{self.settings.repo}/contributors?per_page=100")
-            if isinstance(contribs, list):
+            for page in range(1, 4):
+                contribs = await self._gh_api_get(
+                    f"/repos/{self.settings.repo}/contributors?per_page=100&page={page}",
+                    token=public_tok,
+                )
+                if not isinstance(contribs, list) or not contribs:
+                    break
                 for u in contribs:
                     login = str((u or {}).get("login") or "").strip().lower()
                     if not login or login.endswith("[bot]"):
@@ -305,12 +330,19 @@ class GitHubService:
                     slot = _ensure(login, u.get("id"), str(u.get("avatar_url") or ""))
                     slot["is_contributor"] = True
                     slot["contributions"] = max(slot["contributions"], int(u.get("contributions") or 0))
+                if len(contribs) < 100:
+                    break
         except Exception as exc:
             errors.append(f"contributors:{type(exc).__name__}")
 
         try:
-            prs = await self._gh_api_get(f"/repos/{self.settings.repo}/pulls?state=all&per_page=100")
-            if isinstance(prs, list):
+            for page in range(1, 3):
+                prs = await self._gh_api_get(
+                    f"/repos/{self.settings.repo}/pulls?state=all&per_page=100&page={page}",
+                    token=public_tok,
+                )
+                if not isinstance(prs, list) or not prs:
+                    break
                 for pr in prs:
                     user = (pr or {}).get("user") or {}
                     login = str(user.get("login") or "").strip().lower()
@@ -318,19 +350,31 @@ class GitHubService:
                         continue
                     slot = _ensure(login, user.get("id"), str(user.get("avatar_url") or ""))
                     slot["is_pr_author"] = True
+                if len(prs) < 100:
+                    break
         except Exception as exc:
             errors.append(f"pulls:{type(exc).__name__}")
 
         if self.settings.github_api_token.strip():
             try:
-                collabs = await self._gh_api_get(f"/repos/{self.settings.repo}/collaborators?per_page=100")
-                if isinstance(collabs, list):
+                for page in range(1, 3):
+                    collabs = await self._gh_api_get(
+                        f"/repos/{self.settings.repo}/collaborators?per_page=100&page={page}",
+                    )
+                    if not isinstance(collabs, list) or not collabs:
+                        break
                     for u in collabs:
                         login = str((u or {}).get("login") or "").strip().lower()
                         if not login or login.endswith("[bot]"):
                             continue
                         slot = _ensure(login, u.get("id"), str(u.get("avatar_url") or ""))
                         slot["is_collaborator"] = True
+                        perms = u.get("permissions") if isinstance(u.get("permissions"), dict) else None
+                        role = normalize_repo_role(str(u.get("role_name") or ""), perms)
+                        if REPO_ROLE_RANK.get(role, 0) > REPO_ROLE_RANK.get(slot["repo_role"], 0):
+                            slot["repo_role"] = role
+                    if len(collabs) < 100:
+                        break
             except Exception as exc:
                 errors.append(f"collaborators:{type(exc).__name__}")
 
@@ -345,6 +389,7 @@ class GitHubService:
                         avatar_url=info["avatar_url"],
                         is_contributor=info["is_contributor"],
                         is_collaborator=info["is_collaborator"],
+                        repo_role=info["repo_role"],
                         is_pr_author=info["is_pr_author"],
                         contributions=info["contributions"],
                         synced_at=now,
@@ -355,6 +400,8 @@ class GitHubService:
                 row.avatar_url = info["avatar_url"] or row.avatar_url
                 row.is_contributor = row.is_contributor or info["is_contributor"]
                 row.is_collaborator = row.is_collaborator or info["is_collaborator"]
+                if info["repo_role"] and REPO_ROLE_RANK.get(info["repo_role"], 0) >= REPO_ROLE_RANK.get(row.repo_role, 0):
+                    row.repo_role = info["repo_role"]
                 row.is_pr_author = row.is_pr_author or info["is_pr_author"]
                 row.contributions = max(row.contributions, info["contributions"])
                 row.synced_at = now

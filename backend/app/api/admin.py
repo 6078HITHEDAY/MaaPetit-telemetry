@@ -30,6 +30,7 @@ from app.mcp.tools import MCP_SCOPES
 from app.services.auth_service import (
     get_mcp_policy,
     get_roster_snapshot,
+    import_candidates_recommended,
     list_access_requests,
     list_mcp_tokens,
     mutate_roster,
@@ -40,6 +41,7 @@ from app.services.auth_service import (
     revoke_user_mcp_tokens,
     update_mcp_policy,
     update_mcp_token,
+    update_repo_access_policy,
 )
 from app.services.dataset_service import (
     import_legacy_datasets,
@@ -59,10 +61,12 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 class AccessMutateBody(BaseModel):
-    action: str  # set_tier | remove | block | unblock | sync_candidates
+    action: str  # set_tier | remove | block | unblock | sync_candidates | import_candidates | update_repo_policy
     login: str = ""
     tier: str = ""
     note: str = ""
+    auto_grant_repo_developers: bool | None = None
+    repo_core_min_contributions: int | None = None
 
 
 class McpAdminBody(BaseModel):
@@ -138,6 +142,23 @@ async def admin_mutate_access(
         snap = await get_roster_snapshot(db, settings)
         snap["sync_result"] = sync_res
         return JSONResponse(status_code=200, content=snap)
+
+    if body.action == "update_repo_policy":
+        await update_repo_access_policy(
+            db,
+            settings,
+            actor=user["login"],
+            auto_grant_repo_developers=body.auto_grant_repo_developers,
+            repo_core_min_contributions=body.repo_core_min_contributions,
+        )
+        snap = await get_roster_snapshot(db, settings)
+        return JSONResponse(status_code=200, content={"ok": True, **snap})
+
+    if body.action == "import_candidates":
+        import_res = await import_candidates_recommended(db, settings, actor=user["login"])
+        snap = await get_roster_snapshot(db, settings)
+        snap["import_result"] = import_res
+        return JSONResponse(status_code=200, content={"ok": True, **snap})
 
     ok, err = await mutate_roster(
         db,

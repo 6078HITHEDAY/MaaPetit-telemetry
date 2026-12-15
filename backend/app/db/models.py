@@ -44,6 +44,7 @@ class GitHubCandidate(Base):
     avatar_url: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     is_contributor: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_collaborator: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    repo_role: Mapped[str] = mapped_column(String(32), default="", nullable=False)
     is_pr_author: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     contributions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

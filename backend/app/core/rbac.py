@@ -33,6 +33,59 @@ TIERS: dict[str, dict[str, Any]] = {
 
 ASSIGNABLE_TIERS: tuple[str, ...] = ("contributor", "core", "maintainer")
 
+REPO_ROLE_RANK: dict[str, int] = {
+    "read": 1,
+    "pull": 1,
+    "triage": 2,
+    "write": 3,
+    "push": 3,
+    "maintain": 4,
+    "admin": 5,
+}
+
+
+def normalize_repo_role(raw_role: str = "", permissions: dict[str, Any] | None = None) -> str:
+    """Normalize a GitHub repository role name or permissions map to a canonical role."""
+    role = str(raw_role or "").strip().lower()
+    alias = {"pull": "read", "push": "write"}
+    role = alias.get(role, role)
+    if role in ("admin", "maintain", "write", "triage", "read"):
+        return role
+    if isinstance(permissions, dict):
+        if permissions.get("admin"):
+            return "admin"
+        if permissions.get("maintain"):
+            return "maintain"
+        if permissions.get("push") or permissions.get("write"):
+            return "write"
+        if permissions.get("triage"):
+            return "triage"
+        if permissions.get("pull") or permissions.get("read"):
+            return "read"
+    return ""
+
+
+def suggest_tier_for_repo_member(
+    *,
+    is_collaborator: bool = False,
+    repo_role: str = "",
+    is_contributor: bool = False,
+    is_pr_author: bool = False,
+    contributions: int = 0,
+    core_min_contributions: int = 15,
+) -> str | None:
+    """Map GitHub repository membership & contributions to an initial platform LV tier."""
+    role = normalize_repo_role(repo_role)
+    if role in ("admin", "maintain"):
+        return "maintainer"
+    if role in ("write", "triage") or (is_collaborator and not role):
+        return "core"
+    if is_contributor and int(contributions or 0) >= max(1, int(core_min_contributions)):
+        return "core"
+    if is_contributor or is_pr_author or is_collaborator or role == "read":
+        return "contributor"
+    return None
+
 
 def tier_rank(tier: str) -> int:
     return int(TIERS.get(str(tier or "").strip().lower(), {}).get("rank", 0))

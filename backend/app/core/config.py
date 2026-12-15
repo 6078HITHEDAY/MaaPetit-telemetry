@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     dev_bypass_login: str = ""
     dev_bypass_tier: str = "owner"
     enable_network_sync: bool = True
+    auto_grant_repo_developers: bool = True
+    repo_core_min_contributions: int = 15
     annotation_lock_ttl_seconds: int = 180
     cors_origins: list[str] = Field(default_factory=lambda: ["http://127.0.0.1:5178", "http://localhost:5178"])
 

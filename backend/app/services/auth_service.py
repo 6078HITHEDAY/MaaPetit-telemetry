@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import secrets
 import time
 from typing import Any
@@ -12,7 +12,15 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.rbac import ASSIGNABLE_TIERS, TIERS, permissions_for_tier, tier_meta, tier_rank
+from app.core.rbac import (
+    ASSIGNABLE_TIERS,
+    REPO_ROLE_RANK,
+    TIERS,
+    permissions_for_tier,
+    suggest_tier_for_repo_member,
+    tier_meta,
+    tier_rank,
+)
 from app.core.security import sha256_hex, sign_token, verify_token
 from app.db.base import utcnow
 from app.db.models import (
@@ -27,6 +35,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.mcp.tools import normalize_requested_scopes
+from app.services.github_service import GitHubService
 
 SESSION_COOKIE = "mp_telemetry_session"
 STATE_COOKIE = "mp_telemetry_oauth_state"
@@ -255,7 +264,207 @@ async def mutate_roster(
     return True, "ok"
 
 
+async def get_repo_access_policy(db: AsyncSession, settings: Settings) -> dict[str, Any]:
+    """Return effective GitHub repository auto-grant policy (DB override or Settings defaults)."""
+    row = await db.get(CatalogOverride, ("rbac_policy", "repo_auto_grant"))
+    raw = row.value if (row is not None and isinstance(row.value, dict)) else {}
+    return {
+        "auto_grant_repo_developers": bool(
+            raw.get("auto_grant_repo_developers", settings.auto_grant_repo_developers)
+        ),
+        "repo_core_min_contributions": max(
+            1,
+            min(500, int(raw.get("repo_core_min_contributions", settings.repo_core_min_contributions))),
+        ),
+    }
+
+
+async def update_repo_access_policy(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    actor: str,
+    auto_grant_repo_developers: bool | None = None,
+    repo_core_min_contributions: int | None = None,
+) -> dict[str, Any]:
+    """Persist repository auto-grant policy override and record an RBAC audit log entry."""
+    current = await get_repo_access_policy(db, settings)
+    if auto_grant_repo_developers is not None:
+        current["auto_grant_repo_developers"] = bool(auto_grant_repo_developers)
+    if repo_core_min_contributions is not None:
+        current["repo_core_min_contributions"] = max(1, min(500, int(repo_core_min_contributions)))
+
+    row = await db.get(CatalogOverride, ("rbac_policy", "repo_auto_grant"))
+    if row is None:
+        db.add(CatalogOverride(section="rbac_policy", key="repo_auto_grant", value=current, updated_by=actor))
+    else:
+        row.value = current
+        row.updated_by = actor
+    await record_audit(
+        db,
+        actor=actor,
+        actor_tier="owner",
+        category="rbac",
+        action="update_repo_policy",
+        target=settings.repo,
+        detail=current,
+    )
+    await db.commit()
+    return current
+
+
+def _candidate_tier_and_note(
+    cand: GitHubCandidate,
+    *,
+    repo: str,
+    core_min_contributions: int,
+) -> tuple[str | None, str]:
+    suggested = suggest_tier_for_repo_member(
+        is_collaborator=cand.is_collaborator,
+        repo_role=cand.repo_role,
+        is_contributor=cand.is_contributor,
+        is_pr_author=cand.is_pr_author,
+        contributions=cand.contributions,
+        core_min_contributions=core_min_contributions,
+    )
+    if cand.is_collaborator and cand.repo_role:
+        detail = f"collaborator:{cand.repo_role}"
+    elif cand.is_collaborator:
+        detail = "collaborator"
+    elif cand.is_contributor:
+        detail = f"contributor · {int(cand.contributions or 0)} commits"
+    else:
+        detail = "PR 作者"
+    return suggested, f"来自 {repo} ({detail})"[:200]
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+async def auto_grant_repo_developer_if_eligible(
+    db: AsyncSession,
+    settings: Settings,
+    gh: GitHubService,
+    login: str,
+    *,
+    user_token: str = "",
+) -> tuple[bool, str]:
+    """Automatically onboard verified `settings.repo` developers into `AccessRoster` with mapped LV."""
+    ok, reason_or_tier = await resolve_user_access(db, settings, login)
+    if ok or reason_or_tier != "not_in_allowlist":
+        return ok, reason_or_tier
+
+    policy = await get_repo_access_policy(db, settings)
+    if not policy["auto_grant_repo_developers"]:
+        return False, "not_in_allowlist"
+
+    norm = str(login or "").strip().lower()
+    cand = await db.get(GitHubCandidate, norm)
+    if cand is None and settings.enable_network_sync:
+        latest_synced = (await db.execute(select(func.max(GitHubCandidate.synced_at)))).scalar_one_or_none()
+        is_stale = latest_synced is None or (_as_utc(utcnow()) - _as_utc(latest_synced)).total_seconds() > 900
+        if is_stale:
+            await gh.sync_repo_candidates(db, user_token=user_token)
+            cand = await db.get(GitHubCandidate, norm)
+
+    if settings.github_api_token.strip() and settings.enable_network_sync:
+        live_role = await gh.lookup_collaborator_role(norm)
+        if live_role:
+            now = utcnow()
+            if cand is None:
+                cand = GitHubCandidate(
+                    login=norm,
+                    is_collaborator=True,
+                    repo_role=live_role,
+                    synced_at=now,
+                )
+                db.add(cand)
+            else:
+                cand.is_collaborator = True
+                if REPO_ROLE_RANK.get(live_role, 0) >= REPO_ROLE_RANK.get(cand.repo_role, 0):
+                    cand.repo_role = live_role
+                cand.synced_at = now
+            await db.commit()
+
+    if cand is None:
+        return False, "not_in_allowlist"
+
+    suggested, note = _candidate_tier_and_note(
+        cand,
+        repo=settings.repo,
+        core_min_contributions=policy["repo_core_min_contributions"],
+    )
+    if not suggested:
+        return False, "not_in_allowlist"
+
+    db.add(AccessRoster(login=norm, tier=suggested, note=note, added_by="github_auto"))
+    await record_audit(
+        db,
+        actor="github_auto",
+        actor_tier="",
+        category="rbac",
+        action="auto_grant_repo_member",
+        target=norm,
+        detail={
+            "tier": suggested,
+            "repo": settings.repo,
+            "repo_role": cand.repo_role,
+            "contributions": cand.contributions,
+            "is_collaborator": cand.is_collaborator,
+            "is_contributor": cand.is_contributor,
+            "is_pr_author": cand.is_pr_author,
+        },
+    )
+    await db.commit()
+    return True, suggested
+
+
+async def import_candidates_recommended(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    actor: str,
+) -> dict[str, Any]:
+    """Batch-import all eligible unapproved repo candidates into `AccessRoster` at recommended LV."""
+    policy = await get_repo_access_policy(db, settings)
+    existing_logins = {r.login for r in (await db.execute(select(AccessRoster))).scalars().all()}
+    blocked_logins = {b.login for b in (await db.execute(select(BlockedUser))).scalars().all()}
+    excluded = existing_logins | blocked_logins | settings.normalized_owners
+
+    cands = (await db.execute(select(GitHubCandidate))).scalars().all()
+    by_tier: dict[str, int] = {"contributor": 0, "core": 0, "maintainer": 0}
+    imported_logins: list[str] = []
+    for c in cands:
+        if c.login in excluded:
+            continue
+        suggested, note = _candidate_tier_and_note(
+            c,
+            repo=settings.repo,
+            core_min_contributions=policy["repo_core_min_contributions"],
+        )
+        if not suggested:
+            continue
+        db.add(AccessRoster(login=c.login, tier=suggested, note=note, added_by=actor))
+        by_tier[suggested] = by_tier.get(suggested, 0) + 1
+        imported_logins.append(c.login)
+
+    if imported_logins:
+        await record_audit(
+            db,
+            actor=actor,
+            actor_tier="owner",
+            category="rbac",
+            action="import_repo_candidates",
+            target=settings.repo,
+            detail={"imported": len(imported_logins), "by_tier": by_tier, "logins": imported_logins[:20]},
+        )
+    await db.commit()
+    return {"ok": True, "imported": len(imported_logins), "by_tier": by_tier}
+
+
 async def get_roster_snapshot(db: AsyncSession, settings: Settings) -> dict[str, Any]:
+    policy = await get_repo_access_policy(db, settings)
     roster_rows = (await db.execute(select(AccessRoster))).scalars().all()
     blocked_rows = (await db.execute(select(BlockedUser).order_by(BlockedUser.login))).scalars().all()
     cand_rows = (await db.execute(select(GitHubCandidate).order_by(desc(GitHubCandidate.contributions)))).scalars().all()
@@ -318,16 +527,29 @@ async def get_roster_snapshot(db: AsyncSession, settings: Settings) -> dict[str,
             sources.append("contributor")
         if c.is_pr_author:
             sources.append("pr_author")
+        suggested_tier = suggest_tier_for_repo_member(
+            is_collaborator=c.is_collaborator,
+            repo_role=c.repo_role,
+            is_contributor=c.is_contributor,
+            is_pr_author=c.is_pr_author,
+            contributions=c.contributions,
+            core_min_contributions=policy["repo_core_min_contributions"],
+        )
         candidates.append({
             "login": c.login,
             "avatar_url": c.avatar_url,
             "contributions": c.contributions,
+            "repo_role": c.repo_role,
+            "suggested_tier": suggested_tier or "",
+            "suggested_tier_code": tier_meta(suggested_tier)["code"] if suggested_tier else "",
             "sources": sources,
         })
 
     return {
         "repo": settings.repo,
-        "strict_allowlist": True,
+        "strict_allowlist": not policy["auto_grant_repo_developers"],
+        "repo_policy": policy,
+        "has_github_api_token": bool(settings.github_api_token.strip()),
         "tiers": TIERS,
         "owners": owners,
         "members": members,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -14,6 +15,7 @@ from app.services.auth_service import (
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
     STATE_COOKIE,
+    auto_grant_repo_developer_if_eligible,
     get_optional_user,
     issue_session_token,
     record_audit,
@@ -68,13 +70,21 @@ async def auth_github_callback(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_oauth_state")
 
     try:
-        profile = await gh.exchange_code_for_user(code)
+        profile, gh_access_token = await gh.exchange_code_for_user_with_token(code)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"github_oauth_failed:{exc}") from exc
 
     login = str(profile["login"]).lower()
     await upsert_github_user(db, profile)
     ok, reason_or_tier = await resolve_user_access(db, settings, login)
+    if not ok and reason_or_tier == "not_in_allowlist":
+        ok, reason_or_tier = await auto_grant_repo_developer_if_eligible(
+            db,
+            settings,
+            gh,
+            login,
+            user_token=gh_access_token,
+        )
     secure = settings.normalized_origin.startswith("https://")
 
     if not ok:
@@ -88,10 +98,18 @@ async def auth_github_callback(
             detail={"reason": reason_or_tier},
             commit=True,
         )
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content={"ok": False, "error": reason_or_tier, "login": login},
+        accept = request.headers.get("accept", "")
+        if "application/json" in accept and "text/html" not in accept:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"ok": False, "error": reason_or_tier, "login": login},
+            )
+        err_resp = RedirectResponse(
+            url=f"/login?error={quote(reason_or_tier)}&login={quote(login)}",
+            status_code=302,
         )
+        err_resp.delete_cookie(STATE_COOKIE, path="/")
+        return err_resp
 
     session_tok = issue_session_token(settings, profile, reason_or_tier)
     await record_audit(

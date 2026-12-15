@@ -38,6 +38,8 @@ export function AdminPage() {
   const [newLogin, setNewLogin] = useState('');
   const [newTier, setNewTier] = useState('contributor');
   const [newNote, setNewNote] = useState('');
+  const [repoCoreMinCommits, setRepoCoreMinCommits] = useState(15);
+  const [accessFeedback, setAccessFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   // Unified MCP governance state inside `access`
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
@@ -70,6 +72,12 @@ export function AdminPage() {
   });
 
   useEffect(() => {
+    const rp = accessQ.data?.repo_policy;
+    if (!rp) return;
+    setRepoCoreMinCommits(Number(rp.repo_core_min_contributions ?? 15));
+  }, [accessQ.data?.repo_policy]);
+
+  useEffect(() => {
     const pol = mcpQ.data?.policy;
     if (!pol) return;
     setPolicyMaxTokens(Number(pol.max_active_tokens_per_user ?? 5));
@@ -78,9 +86,30 @@ export function AdminPage() {
 
   const accessMut = useMutation({
     mutationFn: api.adminAccessMutate,
-    onSuccess: () => {
+    onSuccess: (res: any) => {
+      if (res?.sync_result) {
+        const sr = res.sync_result;
+        setAccessFeedback(
+          sr.ok
+            ? { tone: 'ok', text: `已从 ${res.repo || 'GitHub'} 同步 ${sr.synced ?? 0} 位仓库开发者候选人` }
+            : { tone: 'err', text: `部分拉取失败（已同步 ${sr.synced ?? 0} 位）：${(sr.errors || []).join(', ')}` },
+        );
+      } else if (res?.import_result) {
+        const ir = res.import_result;
+        const bt = ir.by_tier || {};
+        setAccessFeedback({
+          tone: 'ok',
+          text:
+            ir.imported > 0
+              ? `已按推荐 LV 导入 ${ir.imported} 位开发者（L3: ${bt.maintainer ?? 0} · L2: ${bt.core ?? 0} · L1: ${bt.contributor ?? 0}）`
+              : '所有符合条件的候选人均已在授权名单或黑名单中，无需重复导入',
+        });
+      }
       qc.invalidateQueries({ queryKey: ['admin-access'] });
       qc.invalidateQueries({ queryKey: ['admin-mcp'] });
+    },
+    onError: (err: any) => {
+      setAccessFeedback({ tone: 'err', text: err?.data?.error || err?.message || '操作失败' });
     },
   });
   const mcpMut = useMutation({
@@ -398,6 +427,93 @@ export function AdminPage() {
                 </button>
               </div>
 
+              {accessQ.data.repo_policy && (
+                <div className="rounded-[16px] border border-[var(--line)] bg-[#FFFFFF] px-5 py-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="text-[14px] font-semibold text-[#181818]">仓库开发者自动开放策略</span>
+                      <a
+                        href={`https://github.com/${accessQ.data.repo}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mono text-[12px] text-[#0071E3] hover:underline"
+                      >
+                        {accessQ.data.repo}
+                      </a>
+                      <button
+                        type="button"
+                        disabled={accessMut.isPending}
+                        onClick={() =>
+                          accessMut.mutate({
+                            action: 'update_repo_policy',
+                            auto_grant_repo_developers: !accessQ.data.repo_policy.auto_grant_repo_developers,
+                          })
+                        }
+                        className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors ${
+                          accessQ.data.repo_policy.auto_grant_repo_developers
+                            ? 'bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
+                            : 'bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2]'
+                        }`}
+                      >
+                        {accessQ.data.repo_policy.auto_grant_repo_developers
+                          ? '● 仓库开发者自动按 LV 放行 · 点击切为严格审批'
+                          : '■ 严格审批模式（仅白名单可登录）· 点击开启自动放行'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 flex-wrap text-[13px]">
+                      <label className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+                        <span>L2 提交数阈值 (commits)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={500}
+                          className="mp-input h-8 w-20 px-2 text-center num"
+                          value={repoCoreMinCommits}
+                          onChange={(e) => setRepoCoreMinCommits(Math.max(1, Number(e.target.value || 15)))}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="mp-btn h-8 px-3"
+                        disabled={accessMut.isPending}
+                        onClick={() =>
+                          accessMut.mutate({
+                            action: 'update_repo_policy',
+                            repo_core_min_contributions: repoCoreMinCommits,
+                          })
+                        }
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="text-[12px] text-[var(--ink-muted)] flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span>
+                      分级规则：Admin/Maintain → L3（视觉维护者）· Write/Triage 或 ≥{accessQ.data.repo_policy.repo_core_min_contributions} commits → L2（核心协作者）· Contributor/PR → L1（贡献者）；Owner 手动调整或拉黑始终优先
+                    </span>
+                    {!accessQ.data.has_github_api_token && (
+                      <span className="text-[#B45309]">
+                        （未配置 github_api_token，当前仅同步公开 Contributors/PR 作者；配置后可额外识别 Collaborators 权限角色）
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {accessFeedback && (
+                <div
+                  className={`rounded-[12px] px-4 py-2.5 text-[13px] ${
+                    accessFeedback.tone === 'ok'
+                      ? 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]'
+                      : 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+                  }`}
+                >
+                  {accessFeedback.text}
+                </div>
+              )}
+
               <form
                 className="flex flex-wrap items-center gap-3"
                 onSubmit={(e) => {
@@ -510,7 +626,19 @@ export function AdminPage() {
 
               {(accessQ.data.candidates || []).length > 0 && (
                 <div className="space-y-4">
-                  <h3 className="text-[16px] font-semibold">GitHub 仓库候选人</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <h3 className="text-[16px] font-semibold">
+                      GitHub 仓库候选人 ({accessQ.data.candidates.length})
+                    </h3>
+                    <button
+                      type="button"
+                      className="mp-btn mp-btn-primary h-8 px-3 text-[12px]"
+                      disabled={accessMut.isPending}
+                      onClick={() => accessMut.mutate({ action: 'import_candidates' })}
+                    >
+                      按推荐 LV 一键导入全部
+                    </button>
+                  </div>
                   <DataTable
                     caption="仓库候选人"
                     rows={accessQ.data.candidates}
@@ -519,8 +647,34 @@ export function AdminPage() {
                       { key: 'login', label: 'GitHub', render: (c: any) => <span className="font-medium">@{c.login}</span> },
                       {
                         key: 'sources',
-                        label: '来源',
-                        render: (c: any) => <span className="text-[var(--ink-muted)]">{(c.sources || []).join(', ')}</span>,
+                        label: '来源与提交数',
+                        render: (c: any) => {
+                          const parts: string[] = [];
+                          for (const s of c.sources || []) {
+                            if (s === 'collaborator') {
+                              parts.push(c.repo_role ? `collaborator (${c.repo_role})` : 'collaborator');
+                            } else if (s === 'contributor') {
+                              parts.push(`contributor · ${c.contributions ?? 0} commits`);
+                            } else if (s === 'pr_author') {
+                              parts.push('PR 作者');
+                            } else {
+                              parts.push(s);
+                            }
+                          }
+                          return <span className="text-[var(--ink-muted)]">{parts.join(' · ') || '—'}</span>;
+                        },
+                      },
+                      {
+                        key: 'suggested',
+                        label: '推荐等级',
+                        render: (c: any) =>
+                          c.suggested_tier_code ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[12px] font-medium bg-[#EFF6FF] text-[#0071E3]">
+                              {c.suggested_tier_code}
+                            </span>
+                          ) : (
+                            <span className="text-[var(--ink-muted)]">—</span>
+                          ),
                       },
                       {
                         key: 'approve',
