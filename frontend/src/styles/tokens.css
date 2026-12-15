@@ -83,6 +83,47 @@
     font-family: var(--font-mono);
   }
 
+  /* Compact dashboard density */
+  .mp-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .mp-card {
+    background: var(--surface);
+    border-radius: var(--rad-md);
+    padding: 14px 16px;
+  }
+
+  .mp-card-tight {
+    background: var(--surface);
+    border-radius: var(--rad-md);
+    padding: 10px 12px;
+  }
+
+  .mp-panel {
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--rad-md);
+    padding: 12px 14px;
+  }
+
+  .mp-kpi-value {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 28px;
+    letter-spacing: -0.02em;
+  }
+
+  .mp-card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--ink);
+  }
+
   /* Typography rules: Title 18px bold #181818, Body 14px/16px #181818 / #6A6A6A */
   .mp-title {
     margin: 0;

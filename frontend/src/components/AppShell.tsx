@@ -268,7 +268,7 @@ export function AppShell({
         {p.admin && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/admin/access')}>管理</button>}
       </nav>
 
-      <main className={isLabeling ? 'w-full' : 'mx-auto max-w-[1360px] px-6 lg:px-12 py-12'}>
+      <main className={isLabeling ? 'w-full' : isTelemetry ? 'mx-auto max-w-[1360px] px-4 lg:px-8 py-4 lg:py-5' : 'mx-auto max-w-[1360px] px-6 lg:px-12 py-12'}>
         <Outlet />
       </main>
 

@@ -6,6 +6,7 @@ import { AppShell } from './components/AppShell';
 import { LoginPage } from './features/auth/LoginPage';
 import { OverviewPage } from './features/telemetry/OverviewPage';
 import { FeaturesPage } from './features/telemetry/FeaturesPage';
+import { FeatureDetailPage } from './features/telemetry/FeatureDetailPage';
 import { DiffPage } from './features/telemetry/DiffPage';
 import { EnvPage } from './features/telemetry/EnvPage';
 import { ErrorsPage } from './features/diagnostics/ErrorsPage';
@@ -105,6 +106,16 @@ function AuthenticatedApp() {
           element={
             dash ? (
               <FeaturesPage data={dash} releaseDiffAllowed={Boolean(p.release_diff)} />
+            ) : (
+              <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            )
+          }
+        />
+        <Route
+          path="/features/:action"
+          element={
+            dash ? (
+              <FeatureDetailPage data={dash} releaseDiffAllowed={Boolean(p.release_diff)} />
             ) : (
               <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
             )

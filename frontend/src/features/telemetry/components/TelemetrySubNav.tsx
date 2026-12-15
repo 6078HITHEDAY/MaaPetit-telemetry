@@ -22,13 +22,15 @@ export function TelemetrySubNav({
   ];
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-4">
-      <div className="flex flex-wrap items-center gap-6">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <h1 className="mp-page-title">{title}</h1>
         <div className="mp-seg" role="tablist" aria-label="遥测视图切换">
           {tabs.map((tab) => {
             const active =
-              path === tab.path || (tab.path === '/overview' && path === '/');
+              path === tab.path ||
+              (tab.path === '/features' && path.startsWith('/features/')) ||
+              (tab.path === '/overview' && path === '/');
             return (
               <button
                 key={tab.path}

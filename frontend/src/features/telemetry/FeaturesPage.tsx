@@ -1,10 +1,9 @@
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fmtDur, fmtNum, fmtPct } from '../../api/client';
-import type { DashboardData, FeatureRow } from '../../api/types';
+import type { DashboardData } from '../../api/types';
 import { DataTable } from '../../components/DataTable';
 import { AppIcon } from '../../components/Icon';
-import { ActionInspectorDrawer } from './components/ActionInspectorDrawer';
 import { DynamicPanelView } from './components/DynamicPanelView';
 import { TelemetrySubNav } from './components/TelemetrySubNav';
 import { VersionMatrix } from './components/VersionMatrix';
@@ -30,11 +29,11 @@ export function FeaturesPage({
   data: DashboardData;
   releaseDiffAllowed: boolean;
 }) {
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [category, setCategory] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(() => params.get('status') || '');
   const [query, setQuery] = useState('');
-  const [selectedAction, setSelectedAction] = useState<string | null>(null);
 
   const requestedPanel = params.get('panel') || 'all';
   const activePanel = useMemo(
@@ -60,11 +59,9 @@ export function FeaturesPage({
     });
   }, [data.features, category, statusFilter, query]);
 
-  const selectedFeature: FeatureRow | null = useMemo(
-    () => data.features.find((f) => f.action === selectedAction) || null,
-    [data.features, selectedAction],
-  );
-  const selectedDetail = selectedAction ? data.action_details?.[selectedAction] : undefined;
+  const openFeature = (action: string) => {
+    navigate(`/features/${encodeURIComponent(action)}`);
+  };
 
   const selectPanelTab = (id: string) => {
     if (id === 'all') {
@@ -75,7 +72,7 @@ export function FeaturesPage({
   };
 
   return (
-    <div className="space-y-12">
+    <div className="space-y-5">
       <TelemetrySubNav title="功能与专题" releaseDiffAllowed={releaseDiffAllowed} />
 
       {data.panels.length > 0 && (
@@ -105,8 +102,8 @@ export function FeaturesPage({
       {activePanel ? (
         <DynamicPanelView panel={activePanel} />
       ) : (
-        <div className="space-y-12">
-          <section className="space-y-6">
+        <div className="space-y-5">
+          <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="relative">
                 <span className="pointer-events-none absolute left-2.5 top-1.5 text-[var(--ink-muted)]">
@@ -163,7 +160,7 @@ export function FeaturesPage({
               caption="功能健康"
               rows={filtered}
               rowKey={(f) => f.action}
-              onRowClick={(f) => setSelectedAction(f.action)}
+              onRowClick={(f) => openFeature(f.action)}
               columns={[
                 {
                   key: 'label',
@@ -246,17 +243,11 @@ export function FeaturesPage({
           {data.version_matrix.versions.length > 0 && (
             <section className="space-y-4">
               <h2 className="mp-title">版本回归矩阵</h2>
-              <VersionMatrix matrix={data.version_matrix} onSelectAction={setSelectedAction} />
+              <VersionMatrix matrix={data.version_matrix} onSelectAction={openFeature} />
             </section>
           )}
         </div>
       )}
-
-      <ActionInspectorDrawer
-        feature={selectedFeature}
-        detail={selectedDetail}
-        onClose={() => setSelectedAction(null)}
-      />
     </div>
   );
 }
