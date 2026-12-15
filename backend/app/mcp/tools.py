@@ -300,6 +300,9 @@ TOOL_DEFS: list[dict[str, Any]] = [
         "required_scope": "labeling:write",
         "description": (
             "Submit single or batch AI annotations (YOLO boxes or segmentation polygons, auto-rasterizing PNG masks). "
+            "Prerequisite: claim each item with `labeling_lock` (action='claim') using the same MCP token first; "
+            "unlocked items are rejected with `lock_required`. Pass `base_version` from `labeling_next_batch` to get "
+            "409 `version_conflict` detection instead of blind overwrite. "
             "Guardrail: always sets item status to 'in_review' or 'ai_draft'—NEVER 'approved'. Requires 'labeling:write' scope (L3+)."
         ),
         "inputSchema": {
@@ -315,12 +318,20 @@ TOOL_DEFS: list[dict[str, Any]] = [
                         "required": ["item_id"],
                         "properties": {
                             "item_id": {"type": "integer"},
+                            "base_version": {
+                                "type": "integer",
+                                "description": "Expected annotation_version of the item (from labeling_next_batch) for optimistic concurrency; mismatch returns version_conflict.",
+                            },
                             "boxes": {"type": "array", "items": {"type": "object"}},
                             "polygons": {"type": "array", "items": {"type": "object"}},
                             "model_hint": {"type": "string"},
                             "confidence": {"type": "number"},
                             "note": {"type": "string"},
                             "as_draft": {"type": "boolean"},
+                            "keep_lock": {
+                                "type": "boolean",
+                                "description": "Keep the item lock after submitting; only honored together with as_draft=true (useful for multi-pass edits).",
+                            },
                         },
                     },
                 },

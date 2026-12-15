@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.security import safe_resolve_under
-from app.db.models import AuditLog, DatasetRelease, RawSample
+from app.db.base import utcnow
+from app.db.models import AuditLog, DatasetRelease, McpToken, RawSample
 from app.db.session import get_db
 from app.mcp.handler import handle_mcp_jsonrpc
 from app.mcp.tools import MCP_SCOPE_BY_ID, MCP_SCOPES, TOOL_DEFS
@@ -33,7 +34,7 @@ from app.services.auth_service import (
     verify_download_sig,
 )
 from app.services.bundles_service import BundlesService
-from app.services.dataset_service import list_datasets, resolve_dataset_file
+from app.services.dataset_service import list_datasets, resolve_dataset_file_info
 
 router = APIRouter(tags=["mcp"])
 
@@ -103,7 +104,34 @@ async def mcp_signed_download(
     if live_tier not in ("maintainer", "owner"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="l3_required")
 
+    # Signed URLs issued to MCP callers are bound to the issuing token: revoking,
+    # disabling, expiring, or narrowing allowed_datasets takes effect immediately.
+    tid = str(data.get("tid") or "").strip()
+    allowed_datasets: set[str] | None = None
+    if tid:
+        tok_row = await db.get(McpToken, tid)
+        now = utcnow()
+        tok_valid = bool(
+            tok_row is not None
+            and str(tok_row.login or "").strip().lower() == login.strip().lower()
+            and tok_row.revoked_at is None
+            and not tok_row.is_disabled
+        )
+        if tok_valid and tok_row is not None and tok_row.expires_at is not None:
+            exp = tok_row.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=now.tzinfo)
+            if exp <= now:
+                tok_valid = False
+        if not tok_valid or tok_row is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="mcp_token_invalid")
+        allowed = {str(d).strip() for d in (tok_row.allowed_datasets or []) if str(d).strip()}
+        if allowed:
+            allowed_datasets = allowed
+
     if kind in ("dataset", "dataset_release"):
+        if allowed_datasets is not None and target not in allowed_datasets:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="dataset_not_allowed")
         stmt = select(DatasetRelease).where(DatasetRelease.dataset_id == target, DatasetRelease.status == "ready")
         if data.get("e"):
             stmt = stmt.where(DatasetRelease.version_tag == str(data["e"]))
@@ -125,7 +153,9 @@ async def mcp_signed_download(
         return FileResponse(path=zpath, filename=rel.zip_filename, media_type="application/zip")
 
     if kind in ("dataset_item_image", "dataset_item_mask"):
-        fpath, ctype = await resolve_dataset_file(db, settings, target)
+        fpath, ctype, ds_id = await resolve_dataset_file_info(db, settings, target)
+        if allowed_datasets is not None and (ds_id is None or ds_id not in allowed_datasets):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="dataset_not_allowed")
         if fpath is None:
             raise HTTPException(status_code=404, detail="dataset_file_not_found")
         return FileResponse(path=fpath, media_type=ctype)

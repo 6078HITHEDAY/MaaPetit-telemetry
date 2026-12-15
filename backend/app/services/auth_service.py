@@ -1091,6 +1091,7 @@ def issue_download_sig(
     target: str,
     login: str,
     entry: str = "",
+    token_id: str = "",
 ) -> str:
     payload: dict[str, Any] = {
         "k": kind,
@@ -1100,6 +1101,8 @@ def issue_download_sig(
     }
     if entry:
         payload["e"] = entry
+    if token_id:
+        payload["tid"] = token_id
     return sign_token(settings.session_secret, payload)
 
 

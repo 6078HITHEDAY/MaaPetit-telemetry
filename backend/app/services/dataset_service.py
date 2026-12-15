@@ -812,18 +812,19 @@ async def query_dataset_items(
     }
 
 
-async def resolve_dataset_file(
+async def resolve_dataset_file_info(
     db: AsyncSession,
     settings: Settings,
     token: str,
-) -> tuple[Path | None, str]:
+) -> tuple[Path | None, str, str | None]:
+    """Resolve an image/mask token to (path, content_type, dataset_id)."""
     tok = str(token or "").strip()
     item = (await db.execute(select(DatasetItem).where(DatasetItem.token == tok))).scalar_one_or_none()
     if item is not None:
         fpath = safe_resolve_under(Path(settings.datasets_dir), item.rel_image_path)
         if fpath is not None and fpath.is_file():
             ctype = "image/png" if fpath.suffix.lower() == ".png" else "image/jpeg"
-            return fpath, ctype
+            return fpath, ctype, item.dataset_id
 
     # Mask token lookup (22-hex sha256 of mask_rel_path)
     anns = (await db.execute(select(Annotation).where(Annotation.mask_rel_path != ""))).scalars().all()
@@ -831,8 +832,18 @@ async def resolve_dataset_file(
         if hashlib.sha256(ann.mask_rel_path.encode("utf-8")).hexdigest()[:22] == tok:
             mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
             if mpath is not None and mpath.is_file():
-                return mpath, "image/png"
-    return None, ""
+                owner_item = await db.get(DatasetItem, ann.item_id)
+                return mpath, "image/png", (owner_item.dataset_id if owner_item is not None else None)
+    return None, "", None
+
+
+async def resolve_dataset_file(
+    db: AsyncSession,
+    settings: Settings,
+    token: str,
+) -> tuple[Path | None, str]:
+    fpath, ctype, _ = await resolve_dataset_file_info(db, settings, token)
+    return fpath, ctype
 
 
 async def _lock_item_row(db: AsyncSession, item_id: int) -> DatasetItem | None:
@@ -1049,6 +1060,21 @@ async def submit_annotation(
             "error": "human_annotation_protected",
             "item": await _serialize_item(db, item),
         }
+
+    if source == "ai_mcp":
+        lock_active = bool(
+            item.lock_owner == actor.strip().lower()
+            and item.lock_expires_at
+            and _as_utc(item.lock_expires_at) > now
+            and item.lock_session_id == clean_sid
+        )
+        if not lock_active:
+            return 409, {
+                "ok": False,
+                "error": "lock_required",
+                "hint": "Call labeling_lock with action='claim' for this item before submitting AI annotations.",
+                "item": await _serialize_item(db, item),
+            }
 
     valid_cls = {int(c["id"]) for c in (ds.classes or []) if isinstance(c, dict) and "id" in c}
     try:

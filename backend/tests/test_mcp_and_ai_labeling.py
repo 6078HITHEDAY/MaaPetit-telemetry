@@ -82,10 +82,14 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
     tok_l1 = (await client.post("/api/mcp/tokens", json={"label": "L1", "allow_annotate": True}, cookies=l1_cookies)).json()["token"]["token"]
     tok_l2 = (await client.post("/api/mcp/tokens", json={"label": "L2", "allow_annotate": False}, cookies=l2_cookies)).json()["token"]["token"]
     tok_l3_ro = (await client.post("/api/mcp/tokens", json={"label": "L3 RO", "allow_annotate": False}, cookies=l3_cookies)).json()["token"]["token"]
-    tok_l3_rw = (await client.post("/api/mcp/tokens", json={"label": "L3 AI", "allow_annotate": True}, cookies=l3_cookies)).json()["token"]["token"]
+    tok_l3_rw_obj = (await client.post("/api/mcp/tokens", json={"label": "L3 AI", "allow_annotate": True}, cookies=l3_cookies)).json()["token"]
+    tok_l3_rw = tok_l3_rw_obj["token"]
 
     # Legacy tools must NOT exist
-    l3_rw_tools = {t["name"] for t in (await _mcp_call(client, tok_l3_rw, "tools/list")).json()["result"]["tools"]}
+    l3_rw_tool_defs = {t["name"]: t for t in (await _mcp_call(client, tok_l3_rw, "tools/list")).json()["result"]["tools"]}
+    l3_rw_tools = set(l3_rw_tool_defs)
+    submit_props = l3_rw_tool_defs["labeling_submit"]["inputSchema"]["properties"]["submissions"]["items"]["properties"]
+    assert "base_version" in submit_props and "keep_lock" in submit_props
     assert "telemetry_overview" not in l3_rw_tools
     assert "samples_list" not in l3_rw_tools
     assert "annotations_submit" not in l3_rw_tools
@@ -199,6 +203,25 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
     seg_id = aq_seg["items"][0]["id"]
     assert "/api/mcp/download?sig=" in aq_yolo["items"][0]["signed_image_url"]
 
+    # AI submit without holding a lock must be rejected
+    r_unlocked = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {
+                "name": "labeling_submit",
+                "arguments": {
+                    "submissions": [
+                        {"item_id": yolo_id, "boxes": [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}]}
+                    ]
+                },
+            },
+        )
+    ).json()
+    assert r_unlocked["result"]["isError"] is True
+    assert "lock_required" in r_unlocked["result"]["content"][0]["text"]
+
     # Claim locks
     r_lock = (
         await _mcp_call(
@@ -251,6 +274,8 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
                             "polygons": [{"cls": 1, "points": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "conf": 0.88}],
                             "model_hint": "sam-agent",
                             "as_draft": True,
+                            "base_version": 0,
+                            "keep_lock": True,
                         }
                     ]
                 },
@@ -261,6 +286,33 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
     s_res = json.loads(r_sub_s["result"]["content"][0]["text"])
     assert s_res["results"][0]["item"]["status"] == "ai_draft"
     assert s_res["results"][0]["item"]["mask_token"]
+    assert s_res["results"][0]["item"]["lock_owner"] == "alice_maint"
+
+    # Stale base_version is rejected with version_conflict
+    r_conflict = (
+        await _mcp_call(
+            client,
+            tok_l3_rw,
+            "tools/call",
+            {
+                "name": "labeling_submit",
+                "arguments": {
+                    "submissions": [
+                        {
+                            "item_id": seg_id,
+                            "polygons": [{"cls": 1, "points": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "conf": 0.88}],
+                            "model_hint": "sam-agent",
+                            "as_draft": True,
+                            "base_version": 0,
+                            "keep_lock": True,
+                        }
+                    ]
+                },
+            },
+        )
+    ).json()
+    assert r_conflict["result"]["isError"] is True
+    assert "version_conflict" in r_conflict["result"]["content"][0]["text"]
 
     # dataset_overview reflects updated counts
     ov_res = json.loads(
@@ -269,6 +321,12 @@ async def test_native_v3_mcp_surface_and_ai_labeling_workflow(test_env):
         ]["content"][0]["text"]
     )
     assert ov_res["datasets"][0]["status_counts"]["in_review"] == 1
+
+    # Disabling the MCP token immediately invalidates its previously issued signed URLs
+    assert (await client.patch(f"/api/mcp/tokens/{tok_l3_rw_obj['id']}", json={"is_disabled": True}, cookies=l3_cookies)).status_code == 200
+    revoked_dl = await client.get(sig_url)
+    assert revoked_dl.status_code == 403
+    assert "mcp_token_invalid" in revoked_dl.text
 
 
 @pytest.mark.asyncio
@@ -335,9 +393,21 @@ async def test_granular_mcp_scopes_datasets_lifecycle_and_policy(test_env):
     assert bad_ds["result"]["isError"] is True
     assert "dataset_not_allowed" in bad_ds["result"]["content"][0]["text"]
 
+    # Signed downloads issued to this token are scoped to its allowed_datasets and token state
+    from app.services.auth_service import issue_download_sig
+
+    settings = test_env["settings"]
+    bad_ds_sig = issue_download_sig(settings, kind="dataset_release", target="ai_seg_v1", login="alice_maint", token_id=tok_id)
+    bad_ds_dl = await client.get(f"/api/mcp/download?sig={bad_ds_sig}")
+    assert bad_ds_dl.status_code == 403 and "dataset_not_allowed" in bad_ds_dl.text
+    ok_ds_sig = issue_download_sig(settings, kind="dataset_release", target="ai_det_v1", login="alice_maint", token_id=tok_id)
+    assert (await client.get(f"/api/mcp/download?sig={ok_ds_sig}")).status_code == 404
+
     # Disable token -> 401; re-enable + expand scope -> 200
     assert (await client.patch(f"/api/mcp/tokens/{tok_id}", json={"is_disabled": True}, cookies=l3_cookies)).status_code == 200
     assert (await _mcp_call(client, raw_tok, "tools/list")).status_code == 401
+    disabled_dl = await client.get(f"/api/mcp/download?sig={ok_ds_sig}")
+    assert disabled_dl.status_code == 403 and "mcp_token_invalid" in disabled_dl.text
 
     up = await client.patch(
         f"/api/mcp/tokens/{tok_id}",

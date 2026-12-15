@@ -595,13 +595,3 @@ async def api_dataset_download_release(
         commit=True,
     )
     return FileResponse(path=zpath, filename=rel.zip_filename, media_type="application/zip")
-
-
-@router.get("/releases")
-async def api_all_dataset_releases(
-    dataset_id: str = Query(""),
-    user: dict[str, Any] = Depends(require_permission("datasets")),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    rows = await list_all_releases(db, dataset_id=dataset_id)
-    return {"ok": True, "releases": rows}

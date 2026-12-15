@@ -5,7 +5,7 @@
   "database_url": "postgresql+asyncpg://maapetit:maapetit@127.0.0.1:5432/maapetit_telemetry",
   "repo": "architect9331/MaaPetit",
   "owner_logins": ["your-github-username"],
-  "session_secret": "replace-with-64-hex-random-secret",
+  "session_secret": "",
   "github_client_id": "Iv1.replace_with_github_oauth_client_id",
   "github_client_secret": "replace_with_github_oauth_client_secret",
   "github_api_token": "",
@@ -33,5 +33,5 @@
   "dev_bypass_login": "",
   "dev_bypass_tier": "owner",
   "enable_network_sync": true,
-  "annotation_lock_ttl_seconds": 900
+  "annotation_lock_ttl_seconds": 180
 }

@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-maapetit_telemetry}
       POSTGRES_USER: ${POSTGRES_USER:-maapetit}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maapetit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -27,6 +27,7 @@ services:
     environment:
       MP_HOST: 0.0.0.0
       MP_PORT: 19426
+      MP_SESSION_SECRET: ${MP_SESSION_SECRET:?set MP_SESSION_SECRET in .env}
       MP_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-maapetit}:${POSTGRES_PASSWORD:-maapetit}@postgres:5432/${POSTGRES_DB:-maapetit_telemetry}
       CONFIG_PATH: ${CONFIG_PATH:-/app/config.json}
     ports:

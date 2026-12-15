@@ -4,7 +4,7 @@
   "public_origin": "https://telemetry.example.com",
   "repo": "architect9331/MaaPetit",
   "owner_logins": ["your-github-username"],
-  "session_secret": "replace-with-64-hex-random-secret",
+  "session_secret": "",
   "github_client_id": "Iv1.replace_with_github_oauth_client_id",
   "github_client_secret": "replace_with_github_oauth_client_secret",
   "github_api_token": "",

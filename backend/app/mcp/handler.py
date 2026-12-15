@@ -61,6 +61,21 @@ def _tool_text(payload: Any, is_error: bool = False) -> dict[str, Any]:
     }
 
 
+def _coerce_int(value: Any) -> tuple[int | None, bool]:
+    """Strictly parse an int-like value (reject bools, floats with fractions, junk strings)."""
+    if isinstance(value, bool):
+        return None, False
+    if isinstance(value, int):
+        return value, True
+    if isinstance(value, float):
+        return (int(value), True) if value.is_integer() else (None, False)
+    if isinstance(value, str):
+        s = value.strip()
+        if s and (s.isdigit() or (s[0] in "+-" and s[1:].isdigit())):
+            return int(s), True
+    return None, False
+
+
 async def _exec_telemetry_query(
     db: AsyncSession,
     rank: int,
@@ -142,6 +157,7 @@ async def _exec_diagnostics_inspect(
 ) -> tuple[bool, Any]:
     rank = int(user["tier_rank"])
     login = str(user["login"])
+    tok_id = str(user.get("token_id") or "")
     origin = settings.normalized_origin
     src = str(args.get("source") or "").strip()
 
@@ -202,11 +218,11 @@ async def _exec_diagnostics_inspect(
         bname = str(args.get("bundle_name") or "").strip()
         code, payload = bundles.inspect_bundle(bname)
         if code == 200 and isinstance(payload.get("bundle"), dict):
-            sig = issue_download_sig(settings, kind="bundle", target=bname, login=login)
+            sig = issue_download_sig(settings, kind="bundle", target=bname, login=login, token_id=tok_id)
             payload["bundle"]["signed_download_url"] = f"{origin}/api/mcp/download?sig={sig}"
             for entry in payload["bundle"].get("entries") or []:
                 if entry.get("kind") == "image":
-                    esig = issue_download_sig(settings, kind="bundle_entry", target=bname, login=login, entry=entry["path"])
+                    esig = issue_download_sig(settings, kind="bundle_entry", target=bname, login=login, entry=entry["path"], token_id=tok_id)
                     entry["signed_url"] = f"{origin}/api/mcp/download?sig={esig}"
         return code == 200, payload
 
@@ -226,6 +242,7 @@ async def _execute_tool(
 ) -> tuple[bool, Any]:
     rank = int(user["tier_rank"])
     login = str(user["login"])
+    tok_id = str(user.get("token_id") or "")
     origin = settings.normalized_origin
     allowed_datasets = {str(d).strip() for d in (user.get("allowed_datasets") or []) if str(d).strip()}
 
@@ -299,7 +316,7 @@ async def _execute_tool(
         rel = (await db.execute(stmt.order_by(desc(DatasetRelease.id)).limit(1))).scalar_one_or_none()
         if rel is None:
             return False, {"error": "dataset_release_not_found"}
-        sig = issue_download_sig(settings, kind="dataset_release", target=ds_id, login=login, entry=rel.version_tag)
+        sig = issue_download_sig(settings, kind="dataset_release", target=ds_id, login=login, entry=rel.version_tag, token_id=tok_id)
         url = f"{origin}/api/mcp/download?sig={sig}"
         return True, {
             "dataset_id": ds_id,
@@ -322,7 +339,7 @@ async def _execute_tool(
             limit=min(36, int(args.get("limit") or 12)),
         )
         for it in res.get("items") or []:
-            sig = issue_download_sig(settings, kind="sample", target=it["id"], login=login)
+            sig = issue_download_sig(settings, kind="sample", target=it["id"], login=login, token_id=tok_id)
             it["signed_url"] = f"{origin}/api/mcp/download?sig={sig}"
         if args.get("include_duplicates"):
             res["duplicates"] = await find_sample_duplicates(db, max_hamming=4, limit=20)
@@ -392,10 +409,10 @@ async def _execute_tool(
                 or (it.get("lock_owner") == login and it.get("lock_session_id") in ("", mcp_sid))
             ][:want_limit]
             for it in unlocked_items:
-                isig = issue_download_sig(settings, kind="dataset_item_image", target=it["image_token"], login=login)
+                isig = issue_download_sig(settings, kind="dataset_item_image", target=it["image_token"], login=login, token_id=tok_id)
                 it["signed_image_url"] = f"{origin}/api/mcp/download?sig={isig}"
                 if it.get("mask_token"):
-                    msig = issue_download_sig(settings, kind="dataset_item_mask", target=it["mask_token"], login=login)
+                    msig = issue_download_sig(settings, kind="dataset_item_mask", target=it["mask_token"], login=login, token_id=tok_id)
                     it["signed_mask_url"] = f"{origin}/api/mcp/download?sig={msig}"
             payload["items"] = unlocked_items
         return code == 200, payload
@@ -438,24 +455,67 @@ async def _execute_tool(
         subs = args.get("submissions")
         if not isinstance(subs, list) or not subs:
             return False, {"error": "submissions_required"}
-        ds_by_item: dict[int, str] = {}
-        if allowed_datasets:
-            ids = [int(e.get("item_id") or 0) for e in subs[:30] if isinstance(e, dict)]
+        mcp_sid = f"mcp:{tok_id or login}"[:64]
+        requested_ids: list[int] = []
+        for entry in subs[:30]:
+            if not isinstance(entry, dict):
+                continue
+            iid_val, iid_ok = _coerce_int(entry.get("item_id"))
+            if iid_ok and iid_val is not None and iid_val > 0:
+                requested_ids.append(iid_val)
+        items_by_id: dict[int, DatasetItem] = {}
+        if requested_ids:
             rows = (
-                await db.execute(select(DatasetItem.id, DatasetItem.dataset_id).where(DatasetItem.id.in_(ids)))
-            ).all()
-            ds_by_item = {int(rid): str(did) for rid, did in rows}
-        mcp_sid = f"mcp:{user.get('token_id') or login}"
+                await db.execute(select(DatasetItem).where(DatasetItem.id.in_(sorted(set(requested_ids)))))
+            ).scalars().all()
+            items_by_id = {int(it.id): it for it in rows}
+        now = utcnow()
         results: list[dict[str, Any]] = []
         ok_cnt = 0
         for entry in subs[:30]:
             if not isinstance(entry, dict):
                 continue
-            iid = int(entry.get("item_id") or 0)
-            if allowed_datasets and ds_by_item.get(iid) not in allowed_datasets:
+            iid_val, iid_ok = _coerce_int(entry.get("item_id"))
+            if not iid_ok or iid_val is None or iid_val <= 0:
+                results.append({"item_id": 0, "ok": False, "error": "invalid_item_id"})
+                continue
+            iid = iid_val
+            item = items_by_id.get(iid)
+            if item is None:
+                results.append({"item_id": iid, "ok": False, "error": "item_not_found"})
+                continue
+            if allowed_datasets and item.dataset_id not in allowed_datasets:
                 results.append({"item_id": iid, "ok": False, "error": "dataset_not_allowed"})
                 continue
-            base_ver = entry.get("base_version")
+            if item.status in ("approved", "in_review"):
+                results.append({"item_id": iid, "ok": False, "error": "human_annotation_protected"})
+                continue
+            lock_exp = item.lock_expires_at
+            if lock_exp is not None and lock_exp.tzinfo is None:
+                lock_exp = lock_exp.replace(tzinfo=now.tzinfo)
+            lock_held = bool(
+                item.lock_owner == login.strip().lower()
+                and lock_exp is not None
+                and lock_exp > now
+                and item.lock_session_id == mcp_sid
+            )
+            if not lock_held:
+                results.append({
+                    "item_id": iid,
+                    "ok": False,
+                    "error": "lock_required",
+                    "hint": "Call labeling_lock with action='claim' for this item first.",
+                })
+                continue
+            base_raw = entry.get("base_version")
+            base_ver: int | None = None
+            if base_raw is not None:
+                base_ver, base_ok = _coerce_int(base_raw)
+                if not base_ok or base_ver is None or base_ver < 0:
+                    results.append({"item_id": iid, "ok": False, "error": "invalid_base_version"})
+                    continue
+            as_draft = bool(entry.get("as_draft", False))
+            keep_lock = bool(entry.get("keep_lock", False))
             code, payload = await submit_annotation(
                 db,
                 settings,
@@ -468,10 +528,11 @@ async def _execute_tool(
                 model_hint=str(entry.get("model_hint") or "mcp-agent"),
                 confidence=entry.get("confidence"),
                 note=str(entry.get("note") or ""),
-                as_draft=bool(entry.get("as_draft", False)),
+                as_draft=as_draft,
                 auto_approve=False,  # Hard guardrail: AI submissions NEVER auto-approve
-                base_version=int(base_ver) if base_ver is not None else None,
+                base_version=base_ver,
                 session_id=mcp_sid,
+                keep_lock=keep_lock,
             )
             if code == 200:
                 ok_cnt += 1
@@ -481,8 +542,16 @@ async def _execute_tool(
                     "version": payload["version"],
                     "item": payload["item"],
                 })
+                if not (as_draft and keep_lock):
+                    item.lock_owner = ""
+                    item.lock_session_id = ""
+                    item.lock_expires_at = None
             else:
-                results.append({"item_id": iid, "ok": False, "error": payload.get("error")})
+                err_entry: dict[str, Any] = {"item_id": iid, "ok": False, "error": payload.get("error")}
+                for key in ("server_version", "base_version", "lock_owner", "same_user_other_tab", "hint", "item"):
+                    if key in payload:
+                        err_entry[key] = payload[key]
+                results.append(err_entry)
         return ok_cnt > 0, {"ok": ok_cnt > 0, "submitted": ok_cnt, "results": results}
 
     return False, {"error": f"unknown_tool:{name}"}
