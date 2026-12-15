@@ -18,8 +18,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -30,6 +30,7 @@ services:
       MP_SESSION_SECRET: ${MP_SESSION_SECRET:?set MP_SESSION_SECRET in .env}
       MP_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-maapetit}:${POSTGRES_PASSWORD:-maapetit}@postgres:5432/${POSTGRES_DB:-maapetit_telemetry}
       CONFIG_PATH: ${CONFIG_PATH:-/app/config.json}
+      MP_STATIC_DIR: /app/static
     ports:
       - "127.0.0.1:19426:19426"
     volumes:

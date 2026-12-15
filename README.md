@@ -6,12 +6,12 @@
 > **重要声明：当前分支（`rewrite/v3`）处于密集重构与早期开发阶段，存在大量尚未修复的 Bug 与未充分验证的边界情况，请勿直接用于生产环境！**
 >
 > 目前已知的未完善项与潜在缺陷包括但不限于：
-> 1. **数据库与并发压测不足**：本地联调与自动化测试主要在内存/本地 SQLite 上完成；PostgreSQL 16 生产环境下的高并发行锁竞争（`FOR UPDATE` / `SKIP LOCKED`）、长连接池回收以及多版本 Alembic 迁移脚本尚未经过充分压测与实战验证。
-> 2. **外部服务边界异常待完善**：GitHub OAuth 2.0 / Relay 代理切换、GlitchTip 堆栈与日志抓取、玩家反馈系统桥接等在网络超时、令牌过期、上游限流及异常响应格式下的容错与降级处理尚未全部修完。
+> 1. **数据库与并发验证**：自动化测试默认使用内存/本地 SQLite；PostgreSQL 16 下的高并发行锁竞争（`FOR UPDATE` / `SKIP LOCKED`）可通过设置 `TEST_DATABASE_URL` 运行并发测试，但大规模生产压测仍待持续补充。
+> 2. **外部服务边界异常待完善**：GitHub OAuth 2.0 已支持 Relay 代理与多 IP 故障转移；GlitchTip 堆栈与日志抓取、玩家反馈系统桥接等在网络超时、令牌过期、上游限流及异常响应格式下的容错与降级处理仍在持续完善。
 > 3. **打标工作台复杂场景 Bug 风险**：YOLO 目标框与 Seg 分割多边形在大尺寸/高分屏图像、密集目标叠层、频繁缩放平移、撤销重做边界、多标签页抢锁/切换与 409 版本冲突合并后，仍可能存在交互细节、光标状态或数据同步缺陷。
-> 4. **数据整理与大包导出性能待优化**：批量整理（Split 迁移/删除）与全量/多格式导出（标准包 / YOLO / YOLO-Seg / COCO JSON）目前采用同步或内存 ZIP 打包，大数据集与大样本库下可能触发内存占用过高或请求超时。
+> 4. **数据整理与大包导出性能待优化**：ZIP 打包已移入线程池执行并改为流式哈希，大数据集下仍建议关注磁盘 I/O 与临时空间占用。
 > 5. **MCP 细粒度权限与客户端实测仍在调整**：5 组细粒度 Scope、数据集白名单与全局 AI 写入熔断开关刚完成重构，与 Cursor、Claude Code、Codex 等不同客户端的真实流式联调细节及错误提示仍需持续修复。
-> 6. **移动端与遗留目录状态**：前端界面主要面向桌面宽屏设计，移动端布局与触控交互尚不完善；旧版 `server/` 与 `web/` 目录暂未移除，后续将视稳定性逐步清理。
+> 6. **移动端状态**：前端界面主要面向桌面宽屏设计，移动端布局与触控交互尚不完善。
 
 ---
 
@@ -65,7 +65,7 @@
 
 ```text
 backend/                 # v3 新版后端 (FastAPI + SQLAlchemy 2.0 + Alembic + PostgreSQL 16)
-  alembic/               # 数据库迁移脚本 (0001 ~ 0003)
+  alembic/               # 数据库迁移脚本 (0001 ~ 0005)
   app/
     api/                 # REST 路由 (auth, admin, telemetry, diagnostics, curation, datasets, mcp_routes)
     core/                # 配置、RBAC 权限模型、安全与加密工具
@@ -79,9 +79,7 @@ frontend/                # v3 新版前端 (React 19 + TypeScript + Vite + EChar
     api/                 # 类型定义与请求封装
     components/          # 通用壳层、导航、表格、弹窗、选择器等组件
     features/            # 业务页面 (auth, telemetry, diagnostics, curation, labeling, mcp, admin)
-server/                  # [旧版遗留] v2 零依赖标准库后端（新功能仅在 backend/ 开发）
-web/                     # [旧版遗留] v2 前端（新功能仅在 frontend/ 开发）
-docker-compose.yml       # PostgreSQL 16 与服务编排示例
+docker-compose.yml       # PostgreSQL 16 + 后端（内置前端静态构建产物）编排
 DESIGN.md                # v3 前端设计规范
 ```
 
@@ -134,6 +132,32 @@ pnpm run dev -- --host 127.0.0.1 --port 5178
 ```bash
 cd frontend
 pnpm run build
+```
+
+---
+
+## Docker Compose 一键部署
+
+`backend/Dockerfile` 会先构建 `frontend/`（`pnpm run build`），再把 `frontend/dist` 复制到镜像内 `/app/static`；`docker-compose.yml` 通过 `MP_STATIC_DIR=/app/static` 让 FastAPI 直接托管前端静态资源与 SPA 路由。
+
+```bash
+cat > .env <<'EOF'
+POSTGRES_PASSWORD=<your-db-password>
+MP_SESSION_SECRET=<your-session-secret>
+EOF
+docker compose up -d --build
+```
+
+启动后访问 `http://127.0.0.1:19426/`（前端）与 `http://127.0.0.1:19426/health`。如需覆盖 OAuth 等配置，可通过 `CONFIG_PATH` 挂载自定义 `config.json`。
+
+### PostgreSQL 16 并发测试（可选）
+
+设置 `TEST_DATABASE_URL` 后，pytest 会针对真实 PostgreSQL 运行并发锁竞争测试（`FOR UPDATE` / `SKIP LOCKED`）：
+
+```bash
+cd backend
+TEST_DATABASE_URL='postgresql+asyncpg://maapetit:<password>@127.0.0.1:5432/maapetit_telemetry_test' \
+  uv run --python 3.12 pytest -v
 ```
 
 ---

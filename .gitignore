@@ -9,8 +9,6 @@ config.json
 # Runtime state, telemetry data, samples, datasets, audit logs
 data/
 datasets/
-server/data/
-server/datasets/
 *.jsonl
 *.zip
 *.tar.gz
@@ -27,11 +25,8 @@ venv/
 backend/*.db
 
 # Frontend build output & dependencies
-web/node_modules/
-web/dist/
 frontend/node_modules/
 frontend/dist/
-server/static/
 *.tsbuildinfo
 
 # Local IDE / OS / personal agent files

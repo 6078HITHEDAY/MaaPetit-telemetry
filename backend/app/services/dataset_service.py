@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 import csv
 from datetime import datetime, timedelta, timezone
@@ -1603,17 +1604,16 @@ async def auto_split_dataset(
     }
 
 
-async def _write_dataset_archive_to_zip(
+async def _collect_dataset_archive(
     db: AsyncSession,
     settings: Settings,
     ds: Dataset,
-    zf: zipfile.ZipFile,
     *,
-    version_tag: str,
     export_format: str = "standard",
     include_statuses: list[str] | None = None,
     splits: list[str] | None = None,
-) -> tuple[int, dict[str, int]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Load everything needed for a dataset ZIP on the event loop; disk I/O happens in a worker thread."""
     fmt = export_format if export_format in VALID_EXPORT_FORMATS else "standard"
     statuses = [s.strip() for s in (include_statuses or ["approved"]) if s.strip()]
     split_filter = [s.strip() for s in (splits or []) if s.strip()]
@@ -1623,8 +1623,68 @@ async def _write_dataset_archive_to_zip(
         stmt = stmt.where(DatasetItem.status.in_(statuses))
     if split_filter:
         stmt = stmt.where(DatasetItem.split.in_(split_filter))
-    export_items = (await db.execute(stmt)).scalars().all()
+    export_items = list((await db.execute(stmt)).scalars().all())
+
+    meta = {
+        "id": ds.id,
+        "name": ds.name,
+        "task_type": ds.task_type,
+        "classes": [dict(c) for c in (ds.classes or []) if isinstance(c, dict)],
+        "export_format": fmt,
+        "statuses": statuses,
+        "splits": split_filter,
+    }
     if not export_items:
+        return meta, []
+
+    ann_ids = [it.current_annotation_id for it in export_items if it.current_annotation_id]
+    ann_map: dict[int, Annotation] = {}
+    if ann_ids:
+        ann_rows = (await db.execute(select(Annotation).where(Annotation.id.in_(ann_ids)))).scalars().all()
+        ann_map = {a.id: a for a in ann_rows}
+
+    entries: list[dict[str, Any]] = []
+    ds_root = Path(settings.datasets_dir)
+    for it in export_items:
+        img_path = safe_resolve_under(ds_root, it.rel_image_path)
+        if fmt != "labels_only" and (img_path is None or not img_path.is_file()):
+            continue
+        ann = ann_map.get(it.current_annotation_id) if it.current_annotation_id else None
+        mask_path: Path | None = None
+        if ds.task_type != "yolo" and fmt in ("standard", "labels_only") and ann and ann.mask_rel_path:
+            mpath = safe_resolve_under(ds_root, ann.mask_rel_path)
+            if mpath is not None and mpath.is_file():
+                mask_path = mpath
+        entries.append(
+            {
+                "id": it.id,
+                "filename": it.filename,
+                "split": it.split,
+                "status": it.status,
+                "width": int(it.width or 1280),
+                "height": int(it.height or 720),
+                "version": int(ann.version) if ann else 0,
+                "author": ann.author if ann else "",
+                "boxes": list(ann.boxes or []) if ann else [],
+                "polys": list(ann.polygons or []) if ann else [],
+                "image_path": img_path if fmt != "labels_only" else None,
+                "mask_path": mask_path,
+            }
+        )
+    return meta, entries
+
+
+def _write_dataset_archive_to_zip_sync(
+    zf: zipfile.ZipFile,
+    meta: dict[str, Any],
+    entries: list[dict[str, Any]],
+    *,
+    version_tag: str,
+) -> tuple[int, dict[str, int]]:
+    fmt = meta["export_format"]
+    task_type = meta["task_type"]
+    classes = meta["classes"]
+    if not entries:
         return 0, {}
 
     split_counts: Counter[str] = Counter()
@@ -1638,51 +1698,48 @@ async def _write_dataset_archive_to_zip(
             "name": str(c.get("name") or c.get("label") or c["id"]),
             "supercategory": "maapetit",
         }
-        for c in (ds.classes or [])
-        if isinstance(c, dict) and "id" in c
+        for c in classes
+        if "id" in c
     ]
     coco_by_split: dict[str, dict[str, Any]] = {}
     ann_seq = 1
 
-    for it in export_items:
-        img_path = safe_resolve_under(Path(settings.datasets_dir), it.rel_image_path)
-        if fmt != "labels_only" and (img_path is None or not img_path.is_file()):
-            continue
-        split_counts[it.split] += 1
-        if fmt != "labels_only" and img_path is not None and img_path.is_file():
-            zf.write(img_path, arcname=f"images/{it.split}/{it.filename}")
+    for it in entries:
+        split_counts[it["split"]] += 1
+        img_path = it["image_path"]
+        if fmt != "labels_only" and img_path is not None:
+            zf.write(img_path, arcname=f"images/{it['split']}/{it['filename']}")
 
-        ann = await db.get(Annotation, it.current_annotation_id) if it.current_annotation_id else None
-        stem = Path(it.filename).stem
-        iw = int(it.width or 1280)
-        ih = int(it.height or 720)
-        boxes = list(ann.boxes or []) if ann else []
-        polys = list(ann.polygons or []) if ann else []
-        ann_count = len(boxes) if ds.task_type == "yolo" else len(polys)
+        stem = Path(it["filename"]).stem
+        iw = it["width"]
+        ih = it["height"]
+        boxes = it["boxes"]
+        polys = it["polys"]
+        ann_count = len(boxes) if task_type == "yolo" else len(polys)
         summary_writer.writerow([
-            it.id,
-            it.filename,
-            it.split,
-            it.status,
+            it["id"],
+            it["filename"],
+            it["split"],
+            it["status"],
             iw,
             ih,
-            ann.version if ann else 0,
+            it["version"],
             ann_count,
-            ann.author if ann else "",
+            it["author"],
         ])
 
         if fmt == "coco_json":
             sp_coco = coco_by_split.setdefault(
-                it.split,
+                it["split"],
                 {"images": [], "annotations": [], "categories": categories},
             )
             sp_coco["images"].append({
-                "id": it.id,
-                "file_name": f"images/{it.split}/{it.filename}",
+                "id": it["id"],
+                "file_name": f"images/{it['split']}/{it['filename']}",
                 "width": iw,
                 "height": ih,
             })
-            if ds.task_type == "yolo":
+            if task_type == "yolo":
                 for b in boxes:
                     bw = float(b.get("w", 0)) * iw
                     bh = float(b.get("h", 0)) * ih
@@ -1690,7 +1747,7 @@ async def _write_dataset_archive_to_zip(
                     by = float(b.get("cy", 0)) * ih - bh / 2
                     sp_coco["annotations"].append({
                         "id": ann_seq,
-                        "image_id": it.id,
+                        "image_id": it["id"],
                         "category_id": int(b.get("cls", 0)),
                         "bbox": [round(bx, 2), round(by, 2), round(bw, 2), round(bh, 2)],
                         "area": round(max(0.0, bw * bh), 2),
@@ -1713,7 +1770,7 @@ async def _write_dataset_archive_to_zip(
                     )
                     sp_coco["annotations"].append({
                         "id": ann_seq,
-                        "image_id": it.id,
+                        "image_id": it["id"],
                         "category_id": int(p.get("cls", 0)),
                         "bbox": [round(min_x, 2), round(min_y, 2), round(max_x - min_x, 2), round(max_y - min_y, 2)],
                         "area": round(area, 2),
@@ -1722,15 +1779,14 @@ async def _write_dataset_archive_to_zip(
                     })
                     ann_seq += 1
         else:
-            if ds.task_type == "yolo":
-                zf.writestr(f"labels/{it.split}/{stem}.txt", format_yolo_txt(boxes))
+            if task_type == "yolo":
+                zf.writestr(f"labels/{it['split']}/{stem}.txt", format_yolo_txt(boxes))
             else:
                 if fmt in ("yolo_txt", "labels_only"):
-                    zf.writestr(f"labels/{it.split}/{stem}.txt", _format_yolo_seg_txt(polys))
-                if fmt in ("standard", "labels_only") and ann and ann.mask_rel_path:
-                    mpath = safe_resolve_under(Path(settings.datasets_dir), ann.mask_rel_path)
-                    if mpath is not None and mpath.is_file():
-                        zf.write(mpath, arcname=f"masks/{it.split}/{stem}.png")
+                    zf.writestr(f"labels/{it['split']}/{stem}.txt", _format_yolo_seg_txt(polys))
+                mask_path = it["mask_path"]
+                if fmt in ("standard", "labels_only") and mask_path is not None:
+                    zf.write(mask_path, arcname=f"masks/{it['split']}/{stem}.png")
 
     if fmt == "coco_json":
         for sp, payload in coco_by_split.items():
@@ -1738,8 +1794,8 @@ async def _write_dataset_archive_to_zip(
 
     names_map = {
         int(c["id"]): str(c.get("name") or c.get("label") or c["id"])
-        for c in (ds.classes or [])
-        if isinstance(c, dict) and "id" in c
+        for c in classes
+        if "id" in c
     }
     data_yaml = {
         "path": ".",
@@ -1751,18 +1807,47 @@ async def _write_dataset_archive_to_zip(
     zf.writestr("data.yaml", yaml.safe_dump(data_yaml, allow_unicode=True, sort_keys=False))
     zf.writestr("summary.csv", summary_buf.getvalue())
     manifest = {
-        "id": ds.id,
-        "name": ds.name,
+        "id": meta["id"],
+        "name": meta["name"],
         "version": version_tag,
         "export_format": fmt,
-        "statuses": statuses,
-        "task_type": ds.task_type,
-        "classes": ds.classes,
+        "statuses": meta["statuses"],
+        "task_type": task_type,
+        "classes": classes,
         "splits": dict(split_counts),
         "total_items": sum(split_counts.values()),
     }
     zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     return sum(split_counts.values()), dict(split_counts)
+
+
+async def _write_dataset_archive_file(
+    db: AsyncSession,
+    settings: Settings,
+    ds: Dataset,
+    zip_path: Path,
+    *,
+    version_tag: str,
+    export_format: str = "standard",
+    include_statuses: list[str] | None = None,
+    splits: list[str] | None = None,
+) -> tuple[int, dict[str, int]]:
+    meta, entries = await _collect_dataset_archive(
+        db,
+        settings,
+        ds,
+        export_format=export_format,
+        include_statuses=include_statuses,
+        splits=splits,
+    )
+    if not entries:
+        return 0, {}
+
+    def _build() -> tuple[int, dict[str, int]]:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            return _write_dataset_archive_to_zip_sync(zf, meta, entries, version_tag=version_tag)
+
+    return await asyncio.to_thread(_build)
 
 
 def _sha256_file_and_size(path: Path) -> tuple[str, int]:
@@ -1808,25 +1893,24 @@ async def build_dataset_release(
     zip_path = safe_resolve_under(Path(settings.datasets_dir), zip_rel_path)
     if zip_path is None:
         return 400, {"ok": False, "error": "invalid_archive_path"}
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(zip_path.parent.mkdir, parents=True, exist_ok=True)
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        total_cnt, split_counts = await _write_dataset_archive_to_zip(
-            db,
-            settings,
-            ds,
-            zf,
-            version_tag=vtag,
-            export_format=export_format,
-            include_statuses=include_statuses or ["approved"],
-            splits=splits,
-        )
+    total_cnt, split_counts = await _write_dataset_archive_file(
+        db,
+        settings,
+        ds,
+        zip_path,
+        version_tag=vtag,
+        export_format=export_format,
+        include_statuses=include_statuses or ["approved"],
+        splits=splits,
+    )
 
     if total_cnt == 0:
-        zip_path.unlink(missing_ok=True)
+        await asyncio.to_thread(zip_path.unlink, missing_ok=True)
         return 400, {"ok": False, "error": "no_matching_items_for_export"}
 
-    zsha, zsize = _sha256_file_and_size(zip_path)
+    zsha, zsize = await asyncio.to_thread(_sha256_file_and_size, zip_path)
     rel_row = DatasetRelease(
         dataset_id=ds.id,
         version_tag=vtag,
@@ -1873,19 +1957,18 @@ async def export_dataset_adhoc(
     tmp_path = Path(tmp_f.name)
     tmp_f.close()
     try:
-        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            total_cnt, split_counts = await _write_dataset_archive_to_zip(
-                db,
-                settings,
-                ds,
-                zf,
-                version_tag=f"adhoc-{fmt}",
-                export_format=fmt,
-                include_statuses=include_statuses or ["approved"],
-                splits=splits,
-            )
+        total_cnt, split_counts = await _write_dataset_archive_file(
+            db,
+            settings,
+            ds,
+            tmp_path,
+            version_tag=f"adhoc-{fmt}",
+            export_format=fmt,
+            include_statuses=include_statuses or ["approved"],
+            splits=splits,
+        )
         if total_cnt == 0:
-            tmp_path.unlink(missing_ok=True)
+            await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
             return 400, {"ok": False, "error": "no_matching_items_for_export"}, ""
 
         await record_audit(
@@ -1902,7 +1985,6 @@ async def export_dataset_adhoc(
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
-
 
 async def delete_dataset_release(
     db: AsyncSession,
@@ -1992,26 +2074,33 @@ async def export_samples_archive(
     tmp_f = tempfile.NamedTemporaryFile(prefix="mp_samples_export_", suffix=".zip", delete=False)
     tmp_path = Path(tmp_f.name)
     tmp_f.close()
-    try:
+    csv_text = csv_buf.getvalue()
+    manifest_text = json.dumps(
+        {
+            "total_samples": len(rows),
+            "triage_status": triage_status,
+            "scene": scene,
+            "lighting": lighting,
+        },
+        ensure_ascii=False,
+        indent=2,
+    ) + "\n"
+    samples_root = Path(settings.samples_dir)
+    zip_members: list[tuple[Path, str]] = []
+    for r in rows:
+        fpath = safe_resolve_under(samples_root, r.rel_path)
+        if fpath is not None and fpath.is_file():
+            zip_members.append((fpath, f"images/{r.scene}/{r.token}{fpath.suffix.lower()}"))
+
+    def _build_samples_zip() -> None:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("samples_manifest.csv", csv_buf.getvalue())
-            zf.writestr(
-                "manifest.json",
-                json.dumps(
-                    {
-                        "total_samples": len(rows),
-                        "triage_status": triage_status,
-                        "scene": scene,
-                        "lighting": lighting,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ) + "\n",
-            )
-            for r in rows:
-                fpath = safe_resolve_under(Path(settings.samples_dir), r.rel_path)
-                if fpath is not None and fpath.is_file():
-                    zf.write(fpath, arcname=f"images/{r.scene}/{r.token}{fpath.suffix.lower()}")
+            zf.writestr("samples_manifest.csv", csv_text)
+            zf.writestr("manifest.json", manifest_text)
+            for src, arcname in zip_members:
+                zf.write(src, arcname=arcname)
+
+    try:
+        await asyncio.to_thread(_build_samples_zip)
         return 200, tmp_path, "maapetit_samples.zip"
     except Exception:
         tmp_path.unlink(missing_ok=True)

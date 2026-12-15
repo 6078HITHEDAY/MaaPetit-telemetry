@@ -1,6 +1,6 @@
 # MaaPetit Telemetry v3 后端服务
 
-> **注意**：本后端服务尚处于快速重构期，生产高并发锁竞争与异常边界仍在持续完善与修 Bug 中。
+> **注意**：本后端服务尚处于快速重构期，生产高并发边界仍建议结合真实数据库持续压测。
 
 基于 FastAPI + SQLAlchemy 2.0（异步）+ Alembic + PostgreSQL 16（兼容 SQLite 测试）：
 
@@ -19,6 +19,7 @@ uv sync --python 3.12 --extra dev
 ### 运行 PostgreSQL + 后端
 
 ```bash
+# 在仓库根目录启动 PostgreSQL 16（并可通过 docker compose up -d --build 启动内置前端的后端）
 docker compose up -d postgres
 uv run --python 3.12 alembic upgrade head
 uv run --python 3.12 uvicorn app.main:app --host 127.0.0.1 --port 19426 --reload

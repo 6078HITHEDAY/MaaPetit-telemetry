@@ -1,0 +1,17 @@
+.git
+.github
+.omc
+**/__pycache__
+**/.venv
+**/node_modules
+frontend/dist
+backend/tests
+backend/.pytest_cache
+.env
+.env.*
+config.json
+data
+server
+web
+*.db
+*.zip
