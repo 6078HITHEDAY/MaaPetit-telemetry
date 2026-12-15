@@ -16,6 +16,70 @@ export interface MeResponse {
   token_scopes: string[];
 }
 
+export interface FeatureDailyPoint {
+  date: string;
+  completed: number;
+  failed: number;
+  exception: number;
+  stopped: number;
+  effective_runs: number;
+  rate: number | null;
+}
+
+export interface FeatureVersionBreakdown {
+  version: string;
+  total: number;
+  effective_runs: number;
+  completed: number;
+  failed: number;
+  exception: number;
+  stopped: number;
+  rate: number | null;
+}
+
+export interface FeatureRow {
+  action: string;
+  label: string;
+  category: string;
+  total: number;
+  completed: number;
+  failed: number;
+  exception: number;
+  stopped: number;
+  early_stop?: number;
+  effective_runs: number;
+  effective_success_rate: number | null;
+  exception_rate: number | null;
+  stopped_rate: number | null;
+  duration_p50_s: number | null;
+  duration_avg_s: number | null;
+  status: string;
+  daily_series?: FeatureDailyPoint[];
+  by_version?: FeatureVersionBreakdown[];
+}
+
+export interface VersionMatrixCell {
+  version: string;
+  total: number;
+  effective_runs: number;
+  completed?: number;
+  failed?: number;
+  exception?: number;
+  stopped?: number;
+  rate: number | null;
+  exception_rate?: number | null;
+  delta: number | null;
+}
+
+export interface DynamicPanel {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  min_rank: number;
+  widgets: Array<Record<string, any>>;
+}
+
 export interface DashboardData {
   overview: {
     days: number;
@@ -62,22 +126,13 @@ export interface DashboardData {
     action: string;
     label: string;
     message: string;
+    rate?: number;
+    delta?: number;
+    effective_runs?: number;
+    version?: string;
+    prev_version?: string;
   }>;
-  features: Array<{
-    action: string;
-    label: string;
-    category: string;
-    total: number;
-    completed: number;
-    failed: number;
-    exception: number;
-    stopped: number;
-    effective_runs: number;
-    effective_success_rate: number | null;
-    exception_rate: number | null;
-    duration_p50_s: number | null;
-    status: string;
-  }>;
+  features: FeatureRow[];
   action_details?: Record<
     string,
     {
@@ -95,15 +150,32 @@ export interface DashboardData {
       action: string;
       label: string;
       category: string;
-      cells: Array<{ version: string; total: number; effective_runs: number; rate: number | null; delta: number | null }>;
+      cells: VersionMatrixCell[];
     }>;
   };
+  fishing?: {
+    by_mode: Array<Record<string, any>>;
+    by_variant: Array<Record<string, any>>;
+    inland_breakdown: Record<string, any>;
+  };
+  tree_chopping?: {
+    by_route_style: Array<Record<string, any>>;
+    white_line_ab: Array<Record<string, any>>;
+    white_line_by_backend: Array<Record<string, any>>;
+  };
+  recipe_explore?: Record<string, any>;
+  auto_recovery?: Record<string, any>;
+  navigation?: Array<Record<string, any>>;
+  rhythm?: Record<string, any>;
+  assist?: Record<string, any>;
   env: {
     samples: number;
     aspect: Record<string, number>;
     resolutions: Record<string, number>;
     gfx_preset: Record<string, number>;
     hdr: Record<string, number>;
+    dpi_scale?: Record<string, number>;
+    monitors?: Record<string, number>;
     os: Record<string, number>;
     os_major: Record<string, number>;
     cpu_cores: Record<string, number>;
@@ -112,16 +184,12 @@ export interface DashboardData {
     capture_ms_p95_median: number | null;
     ocr_ms_p50_median: number | null;
   };
-  panels: Array<{
-    id: string;
-    title: string;
-    min_rank: number;
-    widgets: Array<Record<string, any>>;
-  }>;
+  panels: DynamicPanel[];
 }
 
 export interface DiffResponse {
   available: boolean;
+  days?: number;
   versions: string[];
   base_version: string;
   target_version: string;
@@ -146,6 +214,20 @@ export interface DiffResponse {
     base_rate: number | null;
     target_rate: number | null;
     rate_delta: number | null;
+    base_dur_p50: number | null;
+    target_dur_p50: number | null;
+  }>;
+  fishing?: Array<{
+    mode: string;
+    label: string;
+    base_sessions: number;
+    target_sessions: number;
+    base_cph: number | null;
+    target_cph: number | null;
+    cph_delta: number | null;
+    base_cast_rate: number | null;
+    target_cast_rate: number | null;
+    cast_rate_delta: number | null;
   }>;
 }
 

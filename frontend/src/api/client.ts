@@ -50,11 +50,13 @@ export const api = {
   me: () => request<MeResponse>('/api/me'),
   logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
 
-  dashboard: (days: number, version: string) =>
-    request<DashboardData>(`/api/dashboard?days=${days}${version ? `&version=${encodeURIComponent(version)}` : ''}`),
-  diff: (days: number, base: string, target: string) =>
+  dashboard: (days: number, version: string, includeUnreleased = false) =>
+    request<DashboardData>(
+      `/api/dashboard?days=${days}${version ? `&version=${encodeURIComponent(version)}` : ''}${includeUnreleased ? '&include_unreleased=true' : ''}`,
+    ),
+  diff: (days: number, base: string, target: string, includeUnreleased = false) =>
     request<DiffResponse>(
-      `/api/diff?days=${days}${base ? `&base=${encodeURIComponent(base)}` : ''}${target ? `&target=${encodeURIComponent(target)}` : ''}`,
+      `/api/diff?days=${days}${base ? `&base=${encodeURIComponent(base)}` : ''}${target ? `&target=${encodeURIComponent(target)}` : ''}${includeUnreleased ? '&include_unreleased=true' : ''}`,
     ),
   failures: (days: number, version: string, outcome = 'all') =>
     request<{ ok: boolean; items: Array<Record<string, any>> }>(
@@ -308,6 +310,18 @@ export function fmtPct(v: number | null | undefined, digits = 1): string {
 export function fmtNum(v: number | null | undefined): string {
   if (v === null || v === undefined) return '—';
   return v.toLocaleString('en-US');
+}
+
+export function fmtDur(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return '—';
+  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s`;
+  return `${(sec / 3600).toFixed(1)}h`;
+}
+
+export function fmtPp(delta: number | null | undefined, digits = 1): string {
+  if (delta === null || delta === undefined || Number.isNaN(delta)) return '—';
+  return `${delta >= 0 ? '+' : ''}${(delta * 100).toFixed(digits)}pp`;
 }
 
 export function fmtEpoch(ts: number): string {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api/client';
 import { AppShell } from './components/AppShell';
@@ -31,16 +31,21 @@ const queryClient = new QueryClient({
 function AuthenticatedApp() {
   const [days, setDays] = useState(7);
   const [version, setVersion] = useState('');
+  const [includeUnreleased, setIncludeUnreleased] = useState(false);
 
   const meQ = useQuery({
     queryKey: ['me'],
     queryFn: api.me,
   });
 
+  const allowUnreleased = (meQ.data?.tier_rank ?? 0) >= 3;
+  const effectiveUnreleased = allowUnreleased && includeUnreleased;
+
   const dashQ = useQuery({
-    queryKey: ['dashboard', days, version],
-    queryFn: () => api.dashboard(days, version),
+    queryKey: ['dashboard', days, version, effectiveUnreleased],
+    queryFn: () => api.dashboard(days, version, effectiveUnreleased),
     enabled: Boolean(meQ.data),
+    placeholderData: keepPreviousData,
   });
 
   if (meQ.isLoading) {
@@ -76,6 +81,10 @@ function AuthenticatedApp() {
             version={version}
             setVersion={setVersion}
             versions={dash?.versions || []}
+            includeUnreleased={effectiveUnreleased}
+            setIncludeUnreleased={setIncludeUnreleased}
+            allowUnreleased={allowUnreleased}
+            isRefreshing={dashQ.isFetching}
             onRefresh={() => dashQ.refetch()}
           />
         }
@@ -84,22 +93,45 @@ function AuthenticatedApp() {
         <Route
           path="/overview"
           element={
-            dash ? <OverviewPage data={dash} /> : <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            dash ? (
+              <OverviewPage data={dash} releaseDiffAllowed={Boolean(p.release_diff)} />
+            ) : (
+              <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            )
           }
         />
         <Route
           path="/features"
           element={
-            dash ? <FeaturesPage data={dash} /> : <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            dash ? (
+              <FeaturesPage data={dash} releaseDiffAllowed={Boolean(p.release_diff)} />
+            ) : (
+              <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            )
           }
         />
         <Route
           path="/env"
           element={
-            dash ? <EnvPage data={dash} /> : <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            dash ? (
+              <EnvPage data={dash} releaseDiffAllowed={Boolean(p.release_diff)} />
+            ) : (
+              <div className="py-12 text-[14px] text-[var(--ink-muted)]">正在聚合数据</div>
+            )
           }
         />
-        {p.release_diff && <Route path="/diff" element={<DiffPage days={days} />} />}
+        {p.release_diff && (
+          <Route
+            path="/diff"
+            element={
+              <DiffPage
+                days={days}
+                includeUnreleased={effectiveUnreleased}
+                releaseDiffAllowed={Boolean(p.release_diff)}
+              />
+            }
+          />
+        )}
         {p.errors && <Route path="/errors" element={<ErrorsPage days={days} version={version} me={me} />} />}
         {p.feedback_read && <Route path="/feedback" element={<FeedbackPage me={me} />} />}
         {p.bundles && <Route path="/bundles" element={<BundlesPage />} />}

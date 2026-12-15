@@ -16,6 +16,10 @@ export function AppShell({
   version,
   setVersion,
   versions,
+  includeUnreleased = false,
+  setIncludeUnreleased,
+  allowUnreleased = false,
+  isRefreshing = false,
   onRefresh,
 }: {
   me: MeResponse;
@@ -24,6 +28,10 @@ export function AppShell({
   version: string;
   setVersion: (v: string) => void;
   versions: Array<{ version: string; events: number }>;
+  includeUnreleased?: boolean;
+  setIncludeUnreleased?: (v: boolean) => void;
+  allowUnreleased?: boolean;
+  isRefreshing?: boolean;
   onRefresh: () => void;
 }) {
   const navigate = useNavigate();
@@ -136,8 +144,8 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       <header className={`mp-topbar ${hiddenTopbar ? 'is-hidden' : ''}`}>
-        <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-2 sm:gap-4 px-4 sm:px-6 lg:px-12">
-          <div className="flex items-center gap-6 shrink-0">
+        <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6 xl:px-10">
+          <div className="flex items-center gap-4 shrink-0">
             <button
               type="button"
               className="flex items-center gap-2 text-[15px] sm:text-[16px] font-semibold tracking-tight text-[#181818] cursor-pointer shrink-0"
@@ -147,21 +155,21 @@ export function AppShell({
               <span>MaaPetit</span>
             </button>
 
-            <nav className="hidden md:flex items-center gap-2" aria-label="主导航">
-              <CascadeMenu label="遥测" active={isTelemetry} items={telemetryItems} />
+            <nav className="hidden md:flex items-center gap-1" aria-label="主导航">
+              <CascadeMenu label="遥测" active={isTelemetry} items={telemetryItems} triggerClassName="px-2.5" />
               {diagnosticsItems.length > 0 && (
-                <CascadeMenu label="诊断" active={isDiagnostics} items={diagnosticsItems} />
+                <CascadeMenu label="诊断" active={isDiagnostics} items={diagnosticsItems} triggerClassName="px-2.5" />
               )}
               {dataItems.length > 0 && (
-                <CascadeMenu label="数据集" active={isData} items={dataItems} />
+                <CascadeMenu label="数据集" active={isData} items={dataItems} triggerClassName="px-2.5" />
               )}
               {adminItems.length > 0 && (
-                <CascadeMenu label="管理" active={isAdmin} items={adminItems} />
+                <CascadeMenu label="管理" active={isAdmin} items={adminItems} triggerClassName="px-2.5" />
               )}
             </nav>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             {!isLabeling && isTelemetry && (
               <>
                 <div className="hidden sm:inline-flex mp-seg" aria-label="时间范围">
@@ -177,7 +185,7 @@ export function AppShell({
                   ))}
                 </div>
                 <Select
-                  className="hidden lg:inline-flex min-w-[124px] max-w-[160px]"
+                  className="hidden xl:inline-flex min-w-[112px] max-w-[144px]"
                   value={version}
                   onChange={setVersion}
                   ariaLabel="版本筛选"
@@ -186,20 +194,32 @@ export function AppShell({
                     ...versions.map((v) => ({ value: v.version, label: `v${v.version}` })),
                   ]}
                 />
+                {allowUnreleased && setIncludeUnreleased && (
+                  <button
+                    type="button"
+                    className={`hidden xl:inline-flex mp-btn h-9 px-2.5 shrink-0 ${
+                      includeUnreleased ? 'bg-[var(--accent-soft)] text-[#0071E3] border-[#0071E3]/30' : ''
+                    }`}
+                    aria-pressed={includeUnreleased}
+                    onClick={() => setIncludeUnreleased(!includeUnreleased)}
+                  >
+                    含未发布
+                  </button>
+                )}
                 <button
                   type="button"
                   className="mp-btn w-9 px-0 shrink-0"
                   onClick={onRefresh}
                   aria-label="刷新"
                 >
-                  <AppIcon name="refresh" />
+                  <AppIcon name="refresh" className={isRefreshing ? 'animate-spin' : ''} />
                 </button>
               </>
             )}
 
             <button
               type="button"
-              className={`mp-btn w-9 px-0 sm:w-auto sm:px-4 shrink-0 ${
+              className={`mp-btn w-9 px-0 sm:w-auto sm:px-3 shrink-0 ${
                 isMcp ? 'bg-[var(--accent-soft)] text-[#0071E3] border-[#0071E3]/30' : ''
               }`}
               onClick={() => navigate('/mcp')}
@@ -211,8 +231,8 @@ export function AppShell({
 
             <CascadeMenu
               label={`@${me.login}`}
-              triggerClassName="px-2 sm:px-3 min-w-0"
-              labelClassName="max-w-[84px] sm:max-w-none truncate"
+              triggerClassName="px-2 sm:px-2.5 min-w-0"
+              labelClassName="max-w-[84px] lg:max-w-[112px] truncate"
               items={[
                 {
                   id: 'profile',
@@ -239,6 +259,8 @@ export function AppShell({
       <nav className="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar px-4 py-3 border-b border-[var(--line)]">
         <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/overview')}>总览</button>
         <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/features')}>功能</button>
+        {p.release_diff && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/diff')}>对比</button>}
+        <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/env')}>环境</button>
         {p.errors && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/errors')}>异常</button>}
         {p.datasets && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets')}>数据中心</button>}
         {(p.samples || p.curate) && <button type="button" className="mp-btn h-8 px-3" onClick={() => navigate('/datasets?tab=curation')}>清洗</button>}

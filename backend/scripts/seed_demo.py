@@ -45,36 +45,118 @@ async def seed_demo(demo_dir: Path) -> Path:
     for d in (telemetry_dir, samples_dir, bundles_dir, datasets_dir, data_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # Telemetry JSONL across 5 days + 2 official releases
+    # Telemetry JSONL across 5 days + 2 official releases + unreleased dev samples
     events = []
     for day_offset, day_str in enumerate(["2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]):
-        for i in range(12):
+        for i in range(16):
             ver = "0.2.6-beta.5" if day_offset >= 2 or i % 2 == 0 else "0.2.6-beta.4"
-            act = ["maapetit.coastal_fishing", "maapetit.tree_chopping", "maapetit.inland_lake_fishing", "maapetit.auto_cook"][i % 4]
-            outcome = "completed" if i % 5 != 0 else ("failed" if i % 2 == 0 else "exception")
+            actions = [
+                "maapetit.coastal_fishing",
+                "maapetit.tree_chopping",
+                "maapetit.inland_lake_fishing",
+                "maapetit.auto_cook",
+                "maapetit.recipe_explore",
+                "maapetit.auto_recovery",
+            ]
+            act = actions[i % len(actions)]
+            if ver == "0.2.6-beta.4" and act == "maapetit.tree_chopping":
+                outcome = "completed" if i % 3 != 0 else "failed"
+            else:
+                outcome = "completed" if i % 5 != 0 else ("failed" if i % 2 == 0 else "exception")
+            is_fish = "fishing" in act
+            is_inland = "inland" in act
+            metrics: dict = {
+                "stop_reason": "route_end" if outcome == "completed" else "line_lost",
+            }
+            if is_fish:
+                metrics.update({
+                    "mode": "inland_lake" if is_inland else "coastal",
+                    "casts": 18,
+                    "catches": 13 if outcome == "completed" else 4,
+                    "gold_catches": 2 if outcome == "completed" else 0,
+                    "aim_cancels": 2 if i % 2 == 0 else 1,
+                    "escaped": 1 if outcome != "completed" else 0,
+                    "turnarounds": 3,
+                    "cancel_reasons": {
+                        "target_lost": 2 if i % 2 == 0 else 1,
+                        "out_of_range": 1,
+                        "timeout": 1 if outcome != "completed" else 0,
+                    },
+                })
+                if is_inland:
+                    metrics["seg_backend"] = "dml" if i % 2 == 0 else "cpu"
+                    metrics["enable_sprint"] = i % 2 == 0
+            elif act == "maapetit.tree_chopping":
+                metrics.update({
+                    "route_style": "line",
+                    "line_detector": "ai" if i % 2 == 0 else "cv",
+                    "seg_backend": "dml" if i % 2 == 0 else "cv",
+                    "trees_chopped": 14 if i % 2 == 0 else 8,
+                    "grid_steps": 42,
+                    "observe_ms_p50": 18.4 if i % 2 == 0 else 9.1,
+                })
+            elif act == "maapetit.recipe_explore":
+                metrics.update({
+                    "mode": "catalog_scan",
+                    "new_unlocked": 2 if outcome == "completed" else 0,
+                    "reused_catalog": 5,
+                    "missed_cards": 1 if outcome != "completed" else 0,
+                })
+            elif act == "maapetit.auto_recovery":
+                metrics.update({
+                    "ok": outcome == "completed",
+                    "failed_stage": "ok" if outcome == "completed" else "home_teleport",
+                })
             events.append({
                 "ts": f"{day_str}T10:{i:02d}:00Z",
                 "kind": "task_summary",
                 "version": ver,
-                "client": f"dev-client-{i % 4}",
+                "client": f"dev-client-{i % 5}",
                 "data": {
                     "action": act,
                     "outcome": outcome,
                     "duration_s": 90 + i * 15,
-                    "metrics": {
-                        "mode": "coastal" if "coastal" in act else ("inland_lake" if "inland" in act else ""),
-                        "casts": 18,
-                        "catches": 12 if outcome == "completed" else 4,
-                        "gold_catches": 2,
-                        "route_style": "line",
-                        "line_detector": "ai" if i % 2 == 0 else "cv",
-                        "seg_backend": "dml" if i % 2 == 0 else "cv",
-                        "trees_chopped": 14 if i % 2 == 0 else 8,
-                        "observe_ms_p50": 18.4 if i % 2 == 0 else 9.1,
-                        "stop_reason": "route_end" if outcome == "completed" else "line_lost",
-                    },
+                    "metrics": metrics,
                 },
             })
+        events.append({
+            "ts": f"{day_str}T11:10:00Z",
+            "kind": "navigate_route",
+            "version": "0.2.6-beta.5",
+            "client": f"dev-client-{day_offset % 4}",
+            "data": {
+                "mode": "bazaar" if day_offset % 2 == 0 else "custom",
+                "outcome": "reached" if day_offset != 2 else "timeout",
+                "duration_s": 24 + day_offset * 3,
+            },
+        })
+        events.append({
+            "ts": f"{day_str}T11:25:00Z",
+            "kind": "rhythm_session",
+            "version": "0.2.6-beta.5",
+            "client": f"dev-client-{day_offset % 3}",
+            "data": {
+                "outcome": "completed" if day_offset % 3 != 1 else "stopped",
+                "rounds": 4,
+                "notes_played": 64,
+                "avg_bar_sec": 1.85,
+                "duration_s": 140,
+            },
+        })
+        events.append({
+            "ts": f"{day_str}T11:45:00Z",
+            "kind": "assist_summary",
+            "version": "0.2.6-beta.5",
+            "client": f"dev-client-{day_offset % 4}",
+            "data": {
+                "duration_s": 1800 + day_offset * 300,
+                "enabled": ["auto_pickup", "auto_dialogue", "auto_eat", "auto_sprint"],
+                "pickups": 42 + day_offset * 5,
+                "advances": 18 + day_offset * 3,
+                "eats": 4,
+                "jumps": 11,
+            },
+        })
         events.append({
             "ts": f"{day_str}T12:00:00Z",
             "kind": "env_profile",
@@ -83,14 +165,32 @@ async def seed_demo(demo_dir: Path) -> Path:
             "data": {
                 "os": "windows",
                 "os_major": "win11" if day_offset % 2 == 0 else "win10",
-                "cpu_cores": 16,
+                "cpu_cores": 16 if day_offset % 2 == 0 else 8,
                 "ort_provider": "dml" if day_offset % 2 == 0 else "cpu",
-                "aspect": "16:9",
-                "frame_wh": [1920, 1080],
-                "gfx": {"preset": "3"},
+                "aspect": "16:9" if day_offset < 4 else "21:9",
+                "frame_wh": [1920, 1080] if day_offset < 3 else [2560, 1440],
+                "gfx": {"preset": "3" if day_offset % 2 == 0 else "2"},
+                "hdr": day_offset == 0,
+                "dpi_scale": 1.0 if day_offset % 2 == 0 else 1.25,
+                "monitors": 2 if day_offset % 2 == 0 else 1,
                 "capture_ms_p50": 11.2,
                 "capture_ms_p95": 19.6,
                 "ocr_ms_p50": 24.5,
+            },
+        })
+
+    # Unreleased dev build events for verifying L3+ include_unreleased toggle
+    for j in range(3):
+        events.append({
+            "ts": f"2026-12-14T15:0{j}:00Z",
+            "kind": "task_summary",
+            "version": "0.2.7-dev.1",
+            "client": "dev-local-1",
+            "data": {
+                "action": "maapetit.coastal_fishing",
+                "outcome": "completed",
+                "duration_s": 180,
+                "metrics": {"mode": "coastal", "casts": 20, "catches": 16, "gold_catches": 3},
             },
         })
     (telemetry_dir / "20261214.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
