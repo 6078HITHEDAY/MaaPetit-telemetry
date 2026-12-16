@@ -127,15 +127,17 @@ async def import_legacy_datasets(
         scanned = await asyncio.to_thread(_scan_legacy_images, root, ds_id)
         if scanned is None:
             continue
-        task_type = str(entry.get("task_type") or "seg")
-        if task_type not in ("yolo", "seg"):
+        raw_task_type = str(entry.get("task_type") or "seg").strip().lower()
+        if raw_task_type in ("yolo", "det", "detect", "detection"):
+            task_type = "yolo"
+        else:
             task_type = "seg"
         ds = await db.get(Dataset, ds_id)
         if ds is None:
             ds = Dataset(
                 id=ds_id,
-                name=str(entry.get("name") or ds_id),
-                description=str(entry.get("description") or ""),
+                name=str(entry.get("name") or entry.get("title") or ds_id),
+                description=str(entry.get("description") or entry.get("subtitle") or ""),
                 task_type=task_type,
                 classes=entry.get("classes") or [],
                 created_by=actor,
