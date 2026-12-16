@@ -3,28 +3,30 @@ config.json
 *.local.json
 .env
 .env.*
+!.env.example
+!backend/.env.example
 
 # Runtime state, telemetry data, samples, datasets, audit logs
 data/
 datasets/
-server/data/
-server/datasets/
 *.jsonl
 *.zip
 *.tar.gz
 
 # Python
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 .venv/
+backend/.venv/
 venv/
 .pytest_cache/
+backend/*.db
 
 # Frontend build output & dependencies
-web/node_modules/
-web/dist/
-server/static/
+frontend/node_modules/
+frontend/dist/
 *.tsbuildinfo
 
 # Local IDE / OS / personal agent files
@@ -36,3 +38,6 @@ Thumbs.db
 .mcp.json
 AGENTS.override.md
 CLAUDE*.md
+
+# App data (static catalog) is tracked; only runtime state dirs are ignored
+!backend/app/data/

@@ -1,0 +1,42 @@
+{
+  "host": "127.0.0.1",
+  "port": 19426,
+  "public_origin": "https://telemetry.example.com",
+  "database_url": "postgresql+asyncpg://maapetit:maapetit@127.0.0.1:5432/maapetit_telemetry",
+  "repo": "architect9331/MaaPetit",
+  "owner_logins": [
+    "your-github-username"
+  ],
+  "session_secret": "",
+  "github_client_id": "Iv1.replace_with_github_oauth_client_id",
+  "github_client_secret": "replace_with_github_oauth_client_secret",
+  "github_api_token": "",
+  "github_relay_url": "",
+  "github_relay_token": "",
+  "telemetry_dir": "/var/lib/maapetit-telemetry/telemetry",
+  "samples_dir": "/var/lib/maapetit-telemetry/coastal-samples",
+  "bundles_dir": "/var/lib/maapetit-telemetry/files",
+  "datasets_dir": "/var/lib/maapetit-telemetry/datasets",
+  "data_dir": "/var/lib/maapetit-telemetry/state",
+  "feedback": {
+    "base_url": "https://feedback.example.com",
+    "admin_token": "",
+    "config_path": "",
+    "mock_file": ""
+  },
+  "glitchtip": {
+    "host": "127.0.0.1",
+    "port": 8400,
+    "host_header": "sentry.example.com",
+    "org": "your-org",
+    "project_id": 1,
+    "token": ""
+  },
+  "cors_origins": [],
+  "enable_network_sync": true,
+  "auto_grant_repo_developers": false,
+  "annotation_lock_ttl_seconds": 180,
+  "auto_sync_enabled": true,
+  "auto_sync_interval_minutes": 5,
+  "auto_release_sync_minutes": 60
+}

@@ -1,0 +1,15 @@
+.git
+.github
+**/__pycache__
+**/.venv
+**/node_modules
+frontend/dist
+**/*.tsbuildinfo
+backend/tests
+**/.pytest_cache
+.env
+.env.*
+config.json
+data
+*.db
+*.zip
