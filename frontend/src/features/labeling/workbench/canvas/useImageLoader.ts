@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { DatasetItem } from '../../../../api/types';
 import type { WorkbenchState } from '../session';
-import type { CanvasRefs } from './useCanvasRefs';
+import type { CanvasRefs } from './usePointerInteraction';
 
 /**
  * Loads the active item's image and (only for legacy mask-only annotations) optional

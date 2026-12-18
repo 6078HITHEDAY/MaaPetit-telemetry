@@ -1,14 +1,25 @@
+import { useRef } from 'react';
 import type React from 'react';
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
-import type { CanvasRefs } from './useCanvasRefs';
+import type { DragStateOrNull } from '../types';
 import type { ShapeEditing } from './useShapeEditing';
-import { applyDragTransform, updateCreateBoxDrag } from './drawHandlers';
-import { resolveHover } from './editHandlers';
-import { computePanMove } from './panHandlers';
-import { createPointerDownHandler } from './pointerDownHandler';
-import { resolvePickerHit, type PointerHitContext } from './pointerTargets';
+import { applyDragTransform, updateCreateBoxDrag } from './interaction/drawHandlers';
+import { resolveHover } from './interaction/editHandlers';
+import { computePanMove } from './interaction/panHandlers';
+import { createPointerDownHandler } from './interaction/pointerDownHandler';
+import { resolvePickerHit, type PointerHitContext } from './interaction/pointerTargets';
 import { usePointerLifecycle } from './usePointerLifecycle';
+
+/** Canvas DOM + pointer-drag refs owned by the canvas module. */
+export function useCanvasRefs() {
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragRef = useRef<DragStateOrNull>(null);
+  return { canvasWrapRef, canvasRef, dragRef };
+}
+
+export type CanvasRefs = ReturnType<typeof useCanvasRefs>;
 
 /** Canvas pointer interactions shared symmetrically by YOLO (box) and Seg (polygon) modes. */
 export function usePointerInteraction({

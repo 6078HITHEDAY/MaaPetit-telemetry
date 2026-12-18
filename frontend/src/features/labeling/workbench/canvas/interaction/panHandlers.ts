@@ -1,4 +1,4 @@
-import type { DragState } from '../types';
+import type { DragState } from '../../types';
 
 export type PanDrag = Extract<DragState, { kind: 'pan' }>;
 

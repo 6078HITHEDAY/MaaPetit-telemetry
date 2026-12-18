@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ShortcutsModal } from '../ShortcutsModal';
+import { ShortcutsModal } from '../modals/ShortcutsModal';
 
 let showModalSpy: ReturnType<typeof vi.spyOn> | null = null;
 let closeSpy: ReturnType<typeof vi.spyOn> | null = null;

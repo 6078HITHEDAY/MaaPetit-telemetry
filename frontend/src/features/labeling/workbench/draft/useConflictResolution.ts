@@ -338,6 +338,13 @@ export function useConflictResolution({
         }
         return;
       }
+      if (claimed.item?.status === 'approved') {
+        // Approved items are strictly view-only: never adopt a lease/grant for them.
+        patchItem(claimed.item);
+        void api.releaseItem({ itemId: targetId, clientSessionId }).catch(() => {});
+        notify('样本已通过审核，无法继续编辑');
+        return;
+      }
       adoptLease(targetId, claimed.item);
       notify('已合并到画布，请检查后点击「通过」提交');
     } catch (err) {
@@ -370,6 +377,7 @@ export function useConflictResolution({
     loadedVersionRef,
     markLockedByOther,
     notify,
+    patchItem,
     qc,
     savedSeqRef,
     setConflictModal,

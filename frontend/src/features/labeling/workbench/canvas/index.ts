@@ -1,9 +1,8 @@
-export { computeTransform } from './geometry';
-export { useCanvasRefs } from './useCanvasRefs';
-export type { CanvasRefs } from './useCanvasRefs';
+export { computeTransform, useCanvasViewport } from './useCanvasViewport';
+export { useCanvasRefs } from './usePointerInteraction';
+export type { CanvasRefs } from './usePointerInteraction';
 export { useCanvasStateSync } from './useCanvasStateSync';
 export { useImageLoader } from './useImageLoader';
-export { useCanvasViewport } from './useCanvasViewport';
 export { useShapeEditing } from './useShapeEditing';
 export type { ShapeEditing } from './useShapeEditing';
 export { useCanvasDrawing } from './useCanvasDrawing';

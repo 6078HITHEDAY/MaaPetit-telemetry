@@ -39,14 +39,15 @@ function makeDraftAccess(): DraftAccess {
   };
 }
 
-function renderActions() {
+function renderActions(overrides: { lockedByOther?: boolean; needsRevalidation?: boolean } = {}) {
   const mutateAsync = vi.fn().mockResolvedValue({ ok: true });
   const notify = vi.fn();
   const handleSubmitError = vi.fn(() => false);
   const { result } = renderHook(() =>
     useDraftActions({
       activeItem: ITEM,
-      lockedByOther: false,
+      lockedByOther: overrides.lockedByOther ?? false,
+      needsRevalidation: overrides.needsRevalidation ?? false,
       submitMut: { isPending: false, mutateAsync } as never,
       handleSubmitError,
       draftAccess: makeDraftAccess(),
@@ -82,5 +83,23 @@ describe('useDraftActions saveDraftNow retained snapshot contract', () => {
         preserveRetained: false,
       }),
     );
+  });
+});
+
+describe('useDraftActions save-blocked states', () => {
+  it('refuses to save while lease revalidation is pending', async () => {
+    const { result, mutateAsync, notify } = renderActions({ needsRevalidation: true });
+    const ok = await result.current.saveDraftNow();
+    expect(ok).toBe(false);
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('租约正在重新校验，请稍后再保存');
+  });
+
+  it('refuses to save when the draft is save-blocked (e.g. invalid lease)', async () => {
+    const { result, mutateAsync, notify } = renderActions({ lockedByOther: true });
+    const ok = await result.current.saveDraftNow();
+    expect(ok).toBe(false);
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('当前只读状态下无法保存草稿');
   });
 });

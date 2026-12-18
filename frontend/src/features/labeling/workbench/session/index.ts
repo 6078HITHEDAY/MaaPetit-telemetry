@@ -18,14 +18,14 @@ export type {
   LeaseTransition,
 } from './leaseMachine';
 export {
-  EMPTY_LEASE_STATE,
   getAnnotationReadOnlyInfo,
   getItemLeaseState,
   getReviewReadiness,
+  getTabSessionId,
+  isDraftSaveBlocked,
 } from './leaseUtils';
 export type {
   AnnotationReadOnlyInfo,
   AnnotationReadOnlyReason,
   ReviewReadinessInfo,
 } from './leaseUtils';
-export { getTabSessionId } from './sessionId';

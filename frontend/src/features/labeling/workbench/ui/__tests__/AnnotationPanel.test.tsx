@@ -3,8 +3,8 @@ import { fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetClassSpec, DatasetInfo } from '../../../../../api/types';
 import type { LabelState, ShapeTarget } from '../../types';
-import { AnnotationPanel } from '../AnnotationPanel';
-import { LabelPickerPopover } from '../LabelPickerPopover';
+import { AnnotationPanel } from '../panels/AnnotationPanel';
+import { LabelPickerPopover } from '../modals/LabelPickerPopover';
 
 const classes: DatasetClassSpec[] = [{ id: 0, name: 'cat', label: 'cat', color: [255, 0, 0, 255] }];
 

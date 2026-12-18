@@ -5,15 +5,12 @@ import type { CanvasRefs, ShapeEditing } from '../canvas';
 import type { AnnotationMutations, ConflictResolution } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { ItemLeaseState } from '../types';
-import { AnnotationPanel } from './AnnotationPanel';
-import { ImageListDock } from './ImageListDock';
+import { AnnotationPanel, ImageListDock } from './panels';
 import { WorkbenchCanvas } from './WorkbenchCanvas';
 import { WorkbenchHeader } from './WorkbenchHeader';
 import { WorkbenchModals } from './WorkbenchModals';
 import { WorkbenchToolbar } from './WorkbenchToolbar';
-import type { WorkbenchImageListHeight } from './useWorkbenchImageListHeight';
-import type { ToolSwitchBindings } from './useToolSwitch';
-import type { WorkbenchPageCommands } from './useWorkbenchCommands';
+import type { WorkbenchImageListHeight, ToolSwitchBindings, WorkbenchPageCommands } from './hooks';
 
 export interface PointerBindings {
   handlePointerDown: (e: ReactPointerEvent<HTMLCanvasElement>) => void;

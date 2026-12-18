@@ -5,8 +5,8 @@ import type { DatasetItem } from '../../../../../api/types';
 import type { WorkbenchState } from '../../session';
 import type { LabelState } from '../../types';
 import { getModeHint } from '../getModeHint';
-import { useToolSwitch } from '../useToolSwitch';
-import { useWorkbenchCommands } from '../useWorkbenchCommands';
+import { useToolSwitch } from '../hooks/useToolSwitch';
+import { useWorkbenchCommands } from '../hooks/useWorkbenchCommands';
 
 function makeItem(overrides: Partial<DatasetItem> = {}): DatasetItem {
   return {

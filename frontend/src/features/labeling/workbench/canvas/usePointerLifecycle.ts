@@ -3,7 +3,7 @@ import type React from 'react';
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { DragState } from '../types';
-import type { CanvasRefs } from './useCanvasRefs';
+import type { CanvasRefs } from './usePointerInteraction';
 
 export interface GestureInvalidation {
   itemStale: boolean;

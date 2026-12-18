@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { MutableRefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { DatasetItem } from '../../../../api/types';
@@ -191,7 +191,9 @@ export function useWorkbenchNavigation({
   } = session;
   const navSeqRef = useRef(0);
   const pageIdsRef = useRef<Set<number>>(new Set());
-  pageIdsRef.current = new Set(items.map((i) => i.id));
+  useLayoutEffect(() => {
+    pageIdsRef.current = new Set(items.map((i) => i.id));
+  }, [items]);
 
   usePendingLocateSelection({
     pendingLocateId,

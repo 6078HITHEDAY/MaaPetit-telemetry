@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import type { RefObject } from 'react';
-import { useCanvasStateSync, useCanvasViewport } from '../canvas';
-import type { WorkbenchState } from '../session';
+import { useCanvasStateSync, useCanvasViewport } from '../../canvas';
+import type { WorkbenchState } from '../../session';
 
 /**
  * Canvas viewport wiring: wheel/drag viewport, canvas state sync and the 1:1 "actual size"

@@ -106,3 +106,16 @@ describe('workbench module import boundaries', () => {
     expect(staleImports).toEqual([]);
   });
 });
+
+describe('workbench flat directory budget', () => {
+  it('keeps ui/ and canvas/ flat production file counts at or below 15', () => {
+    const uiFlat = Object.keys(
+      import.meta.glob('/src/features/labeling/workbench/ui/*.{ts,tsx}'),
+    );
+    const canvasFlat = Object.keys(
+      import.meta.glob('/src/features/labeling/workbench/canvas/*.{ts,tsx}'),
+    );
+    expect(uiFlat.length).toBeLessThanOrEqual(15);
+    expect(canvasFlat.length).toBeLessThanOrEqual(15);
+  });
+});

@@ -62,7 +62,6 @@ export function polygonKey(id: string): string {
   return `polygon:${id}`;
 }
 
-export const targetKey = shapeTargetKey;
 
 export function targetsEqual(a: ShapeTarget | null | undefined, b: ShapeTarget | null | undefined): boolean {
   if (!a || !b) return a === b;

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetInfo, DatasetClassSpec } from '../../../../../api/types';
 import type { WorkbenchState } from '../../session';
 import { useKeyboardShortcuts } from '../useKeyboardShortcuts';
-import { AnnotationPanel } from '../../ui/AnnotationPanel';
+import { AnnotationPanel } from '../../ui/panels/AnnotationPanel';
 import type { LabelState, ShapeTarget } from '../../types';
 
 function makeShortcutState(
@@ -386,6 +386,38 @@ describe('keyboard shortcut safety guards', () => {
     expect(assignShapeClass).toHaveBeenCalledWith(target, 0, true);
     fireEvent.keyDown(canvas, { key: 'Escape', code: 'Escape' });
     expect(cancelNewPicker).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hijack Enter on a focused button inside the label picker', () => {
+    const classes: DatasetClassSpec[] = [
+      { id: 0, name: 'cat', label: 'cat', color: [255, 0, 0, 255] },
+    ];
+    const target: ShapeTarget = { kind: 'box', idx: 0 };
+    const { assignShapeClass, verifyAndNext, deleteShape } = setupShortcuts({
+      classes,
+      stateOverrides: {
+        labelPicker: { target, x: 0, y: 0, isNew: false, canEditActions: false },
+      },
+    });
+    const button = document.createElement('button');
+    button.type = 'button';
+    document.body.appendChild(button);
+
+    // The focused button owns Enter: no class assignment, no canvas shortcut, and no preventDefault.
+    const notPrevented = fireEvent.keyDown(button, { key: 'Enter', code: 'Enter' });
+    expect(notPrevented).toBe(true);
+    expect(assignShapeClass).not.toHaveBeenCalled();
+    expect(verifyAndNext).not.toHaveBeenCalled();
+    expect(deleteShape).not.toHaveBeenCalled();
+    // Key penetration is still blocked for every other key.
+    fireEvent.keyDown(button, { key: 'a', code: 'KeyA' });
+    expect(verifyAndNext).not.toHaveBeenCalled();
+
+    // Normal Enter behavior: focused outside a button, Enter still assigns the default class.
+    const canvas = makeCanvas();
+    const canvasNotPrevented = fireEvent.keyDown(canvas, { key: 'Enter', code: 'Enter' });
+    expect(canvasNotPrevented).toBe(false);
+    expect(assignShapeClass).toHaveBeenCalledWith(target, 0, true);
   });
 
   it('duplicates a selected shape with Ctrl+D', () => {

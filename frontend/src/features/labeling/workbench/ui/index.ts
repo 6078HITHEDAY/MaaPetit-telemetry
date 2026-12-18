@@ -1,24 +1,26 @@
 export { WorkbenchHeader } from './WorkbenchHeader';
 export { WorkbenchToolbar } from './WorkbenchToolbar';
 export { WorkbenchCanvas } from './WorkbenchCanvas';
-export { AnnotationPanel } from './AnnotationPanel';
-export { ImageListDock } from './ImageListDock';
+export { AnnotationPanel, AnnotationRow, ImageListDock } from './panels';
 export { WorkbenchModals } from './WorkbenchModals';
-export { ClassesModal } from './ClassesModal';
-export { ConflictModal } from './ConflictModal';
-export { HistorySlideOver } from './HistorySlideOver';
-export { LabelPickerPopover } from './LabelPickerPopover';
+export {
+  ClassesModal,
+  ConflictModal,
+  HistorySlideOver,
+  LabelPickerPopover,
+  ShortcutsModal,
+  UnsavedSwitchModal,
+} from './modals';
 export { RailButton } from './RailButton';
-export { ShortcutsModal } from './ShortcutsModal';
-export { UnsavedSwitchModal } from './UnsavedSwitchModal';
-export { useWorkbenchImageListHeight } from './useWorkbenchImageListHeight';
-export type { WorkbenchImageListHeight } from './useWorkbenchImageListHeight';
-export { DEFAULT_IMAGE_LIST_HEIGHT_RATIO } from './constants';
-export { AnnotationRow } from './AnnotationRow';
+export {
+  DEFAULT_IMAGE_LIST_HEIGHT_RATIO,
+  useToolSwitch,
+  useWorkbenchCanvasStack,
+  useWorkbenchCommands,
+  useWorkbenchImageListHeight,
+  useWorkbenchPageEffects,
+  useWorkbenchViewport,
+} from './hooks';
+export type { WorkbenchImageListHeight } from './hooks';
 export { WorkbenchPageView } from './WorkbenchPageView';
-export { useWorkbenchViewport } from './useWorkbenchViewport';
-export { useToolSwitch } from './useToolSwitch';
-export { useWorkbenchPageEffects } from './useWorkbenchPageEffects';
-export { useWorkbenchCanvasStack } from './useWorkbenchCanvasStack';
-export { useWorkbenchCommands } from './useWorkbenchCommands';
 export { getModeHint } from './getModeHint';

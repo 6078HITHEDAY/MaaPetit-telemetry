@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { api } from '../../../../api/client';
 import { isNotFound } from '../../../../api/errors';
 import type { DatasetItem } from '../../../../api/types';
@@ -93,10 +93,13 @@ export function useWorkbenchLease({
   const onServerVersionRef = useRef(onServerVersion);
   const pageActiveItemRef = useRef(pageActiveItem);
   const isRetainedActiveRef = useRef(isRetainedActive);
-  patchPageItemRef.current = patchPageItem;
-  onServerVersionRef.current = onServerVersion;
-  pageActiveItemRef.current = pageActiveItem;
-  isRetainedActiveRef.current = isRetainedActive;
+  // Mirror latest callbacks/values after commit so refs are never written during render.
+  useLayoutEffect(() => {
+    patchPageItemRef.current = patchPageItem;
+    onServerVersionRef.current = onServerVersion;
+    pageActiveItemRef.current = pageActiveItem;
+    isRetainedActiveRef.current = isRetainedActive;
+  });
 
   useEffect(() => {
     mountedRef.current = true;

@@ -1,7 +1,15 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { DatasetItemsResponse } from '../../../../api/client';
 import type { DatasetClassSpec, DatasetItem } from '../../../../api/types';
-import { workbenchItemsQueryKey } from './queryKey';
+/** Shared React Query key for the workbench item list. */
+export function workbenchItemsQueryKey(
+  datasetId: string,
+  statusFilter: string,
+  pageOffset: number,
+  clientSessionId: string,
+) {
+  return ['dataset-items', datasetId, statusFilter, pageOffset, true, clientSessionId] as const;
+}
 
 /** Patch one item in the cached workbench page (does not touch retained session snapshots). */
 export function patchWorkbenchItemInCache(

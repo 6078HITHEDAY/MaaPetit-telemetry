@@ -4,8 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { DatasetClassSpec, DatasetInfo, DatasetItem, MeResponse } from '../../../../../api/types';
 import { WorkbenchHeader } from '../WorkbenchHeader';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
-import { ClassesModal } from '../ClassesModal';
-import { HistorySlideOver } from '../HistorySlideOver';
+import { ClassesModal } from '../modals/ClassesModal';
+import { HistorySlideOver } from '../modals/HistorySlideOver';
 import { WorkbenchModals } from '../WorkbenchModals';
 
 let showModalSpy: ReturnType<typeof vi.spyOn> | null = null;

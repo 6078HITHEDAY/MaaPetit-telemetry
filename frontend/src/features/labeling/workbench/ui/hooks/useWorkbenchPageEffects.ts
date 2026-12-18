@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import type { RefObject } from 'react';
-import type { DatasetInfo } from '../../../../api/types';
-import type { WorkbenchState } from '../session';
-import type { LabelPickerState } from '../types';
+import type { DatasetInfo } from '../../../../../api/types';
+import type { WorkbenchState } from '../../session';
+import type { LabelPickerState } from '../../types';
 
 /** Page-level effects: default-class sync, label picker focus and classes-modal initialization. */
 export function useWorkbenchPageEffects({

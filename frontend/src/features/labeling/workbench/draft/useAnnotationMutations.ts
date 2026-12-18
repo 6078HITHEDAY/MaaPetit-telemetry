@@ -5,6 +5,8 @@ import { api } from '../../../../api/client';
 import {
   apiErrorCode,
   isClassesVersionConflict,
+  isItemLocked,
+  lockConflictData,
 } from '../../../../api/errors';
 import type {
   DatasetClassSpec,
@@ -80,6 +82,7 @@ export function useAnnotationMutations({
     markIntentionalRelease,
     clearLease,
     markLeaseHeld,
+    markLockedByOther,
     isActiveItem,
     isCurrentItem,
     isLeaseHeldFor,
@@ -383,6 +386,19 @@ export function useAnnotationMutations({
       const itemId = context?.itemId ?? tagged?.itemId;
       const epoch = context?.epoch ?? tagged?.epoch;
       if (itemId !== undefined && !isItemStillCurrent(itemId, epoch)) return;
+      if (isItemLocked(err)) {
+        // Rollback also requires the lease; a 409 item_locked must drop the local lease and
+        // record the other owner just like submit/claim error handling.
+        if (itemId !== undefined) clearLease(itemId);
+        const lock = lockConflictData(err);
+        if (lock) markLockedByOther(lock, itemId);
+        notify(
+          lock?.sameUserOtherTab
+            ? '你已在另一标签页编辑此图'
+            : `正由 @${lock?.owner ?? ''} 编辑中`,
+        );
+        return;
+      }
       notify(err?.message ? `回滚失败：${err.message}` : '回滚失败');
     },
   });

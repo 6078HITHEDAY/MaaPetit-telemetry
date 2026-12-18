@@ -1,6 +1,6 @@
-import { AppIcon } from '../../../../components/Icon';
-import { Select } from '../../../../components/Select';
-import type { DatasetInfo } from '../../../../api/types';
+import { AppIcon } from '../../../../../components/Icon';
+import { Select } from '../../../../../components/Select';
+import type { DatasetInfo } from '../../../../../api/types';
 
 /** Top controls of the annotation panel: default label/class and autosave options. */
 export function AnnotationPanelControls({

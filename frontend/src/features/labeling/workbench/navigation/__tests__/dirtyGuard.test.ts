@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DatasetItem } from '../../../../../api/types';
+import { isDraftSaveBlocked } from '../../session';
 import { guardDirtyDraft } from '../dirtyGuard';
 
 function makeItem(): DatasetItem {
@@ -92,4 +93,32 @@ describe('guardDirtyDraft', () => {
     expect(opts.notify).toHaveBeenCalledWith('当前有未保存修改，请先保存或放弃后再翻页');
     expect(opts.saveDraftNow).not.toHaveBeenCalled();
   });
+
+  it('lets dirty drafts leave when leaseInvalid or needsRevalidation makes the draft unsavable', async () => {
+    for (const flags of [
+      { leaseInvalid: true, needsRevalidation: false },
+      { leaseInvalid: false, needsRevalidation: true },
+    ]) {
+      const saveBlocked = isDraftSaveBlocked({
+        lockedByOther: false,
+        statusViewOnly: false,
+        ...flags,
+      });
+      expect(saveBlocked).toBe(true);
+      const opts = baseOptions({ draftLockedByOther: saveBlocked, autoSave: true });
+      await expect(guardDirtyDraft(opts)).resolves.toBe('proceed');
+      expect(opts.saveDraftNow).not.toHaveBeenCalled();
+      expect(opts.notify).not.toHaveBeenCalled();
+    }
+  });
+
+  it('asks before a row switch for save-blocked drafts via the command-layer modal path', async () => {
+    // requestSwitch is only set by switchToItem when autoSave is off; for save-blocked states the
+    // command layer opens the modal directly (covered in pageHelpers). The guard itself must not
+    // run a failing save for unsavable drafts.
+    const opts = baseOptions({ draftLockedByOther: true, autoSave: true });
+    await expect(guardDirtyDraft(opts)).resolves.toBe('proceed');
+    expect(opts.saveDraftNow).not.toHaveBeenCalled();
+  });
 });
+

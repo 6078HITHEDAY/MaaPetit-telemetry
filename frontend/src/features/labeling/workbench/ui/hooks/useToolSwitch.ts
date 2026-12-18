@@ -1,8 +1,8 @@
 import { useCallback } from 'react';
-import type { ShapeEditing } from '../canvas';
-import { allRegionKeys, isTargetLocked } from '../draft';
-import type { WorkbenchState } from '../session';
-import type { LabelState, ShapeTarget } from '../types';
+import type { ShapeEditing } from '../../canvas';
+import { allRegionKeys, isTargetLocked } from '../../draft';
+import type { WorkbenchState } from '../../session';
+import type { LabelState, ShapeTarget } from '../../types';
 
 /** Tool selection + region-list callbacks. */
 export function useToolSwitch({

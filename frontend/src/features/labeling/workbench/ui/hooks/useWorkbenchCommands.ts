@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from 'react';
-import type { DatasetItem } from '../../../../api/types';
-import type { WorkbenchState } from '../session';
-import type { WorkbenchShortcutCommands } from '../shortcuts';
+import type { DatasetItem } from '../../../../../api/types';
+import type { WorkbenchState } from '../../session';
+import type { WorkbenchShortcutCommands } from '../../shortcuts';
 
 /**
  * Page navigation/action commands.

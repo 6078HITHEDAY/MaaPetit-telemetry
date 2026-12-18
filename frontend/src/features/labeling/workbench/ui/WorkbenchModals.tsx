@@ -7,12 +7,12 @@ import type {
   LabelPickerState,
   LabelState,
 } from '../types';
-import { LabelPickerPopover } from './LabelPickerPopover';
-import { HistorySlideOver } from './HistorySlideOver';
-import { ShortcutsModal } from './ShortcutsModal';
-import { ClassesModal } from './ClassesModal';
-import { ConflictModal } from './ConflictModal';
-import { UnsavedSwitchModal } from './UnsavedSwitchModal';
+import { LabelPickerPopover } from './modals';
+import { HistorySlideOver } from './modals';
+import { ShortcutsModal } from './modals';
+import { ClassesModal } from './modals';
+import { ConflictModal } from './modals';
+import { UnsavedSwitchModal } from './modals';
 
 /** All workbench popovers, slide-overs and modals in one place. */
 export function WorkbenchModals({

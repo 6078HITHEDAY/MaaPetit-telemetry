@@ -136,7 +136,8 @@ export function useDetachedSave({
       const ctx = { datasetId, clientSessionId, epoch: activationEpochRef.current };
       // While awaiting revalidation the server must not silently (re)grant the lock behind the
       // lease controller's back; a plain keep_lock=false draft write preserves the read-only state.
-      const body = buildDraftBodyFor(s, opts.keepLock && !s.needsRevalidation);
+      const effectiveKeepLock = opts.keepLock && !s.needsRevalidation;
+      const body = buildDraftBodyFor(s, effectiveKeepLock);
       let useKeepalive = opts.keepalive;
       if (useKeepalive && body.length > KEEPALIVE_BODY_LIMIT) {
         if (!opts.fallbackOnTooLarge) {
@@ -150,9 +151,9 @@ export function useDetachedSave({
       inFlightSaveRef.current = flight;
       savedSeqRef.current = Math.max(savedSeqRef.current, seq);
       if (!s.needsRevalidation) {
-        if (opts.keepLock && s.leaseHeld !== false) {
+        if (effectiveKeepLock && s.leaseHeld !== false) {
           markLeaseHeld(itemId);
-        } else if (!opts.keepLock) {
+        } else if (!effectiveKeepLock) {
           clearLease(itemId);
         }
       }
@@ -232,7 +233,7 @@ export function useDetachedSave({
           }
           if (editSeqRef.current <= savedSeqRef.current) setIsDirty(false);
           const savedItem = data?.item as DatasetItem | undefined;
-          if (opts.keepLock) {
+          if (effectiveKeepLock) {
             // KeepLock saves (Ctrl+S / flushOnHide) keep the retained off-page snapshot alive and
             // refresh it with the latest save result instead of clearing it.
             if (savedItem) patchItem(savedItem);

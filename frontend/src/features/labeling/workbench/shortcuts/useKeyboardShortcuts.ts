@@ -124,8 +124,12 @@ export function useKeyboardShortcuts({
           }
         }
         if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
-          e.preventDefault();
-          assignShapeClass(labelPicker.target, defaultClass, true);
+          // The picker's options/footer buttons own Enter while focused; assigning here would
+          // hijack the focused button's click/activation. Still stop key penetration below.
+          if (!(target instanceof Element && target.closest('button'))) {
+            e.preventDefault();
+            assignShapeClass(labelPicker.target, defaultClass, true);
+          }
           return;
         }
         return;

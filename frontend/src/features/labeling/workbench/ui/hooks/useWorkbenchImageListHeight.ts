@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, RefObject } from 'react';
-import { DEFAULT_IMAGE_LIST_HEIGHT_RATIO } from './constants';
+
+/** Default share of the workbench height used by the image list dock. */
+export const DEFAULT_IMAGE_LIST_HEIGHT_RATIO = 0.42;
 
 const STORAGE_PREFIX = 'labeling-workbench:image-list-height:';
 const SEPARATOR_HEIGHT = 8;

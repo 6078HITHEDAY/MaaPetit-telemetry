@@ -43,6 +43,7 @@ export function useActivationClaimEffect({
     isSameScope,
     isAlreadyLeased,
     releaseRemote,
+    machineRef,
     hasLeaseRef,
     claimedItemIdRef,
     claimAttemptSeqRef,
@@ -75,6 +76,20 @@ export function useActivationClaimEffect({
     let cancelled = false;
 
     const { attempt, result: claimResult } = startClaim(itemId, clientSessionId);
+
+    // A newer external-lock, lease-invalidation or revalidation decision may have landed while
+    // this claim was in flight. A stale grant must never resurrect `leased` or clear that state.
+    const grantSupersededByState = () => {
+      const current = machineRef.current;
+      return (
+        current.lockState !== null || current.leaseInvalid || current.needsRevalidation
+      );
+    };
+    const rejectSupersededGrant = () => {
+      if (claimedItemIdRef.current === itemId) applyEvent({ type: 'clearLease', itemId });
+      applyEvent({ type: 'retainedSnapshotCleared', itemId });
+      releaseRemote(itemId, clientSessionId);
+    };
 
     const adoptClaimResult = (item: DatasetItem | undefined, retained: boolean) => {
       // Never lease an approved item (or a retained snapshot that became review-blocked).
@@ -121,6 +136,10 @@ export function useActivationClaimEffect({
         // this is still a valid, wanted grant and no newer request is handling it.
         if (alreadyLeased) return;
         if (stillCurrent && newerAttempt) return;
+        if (grantSupersededByState()) {
+          rejectSupersededGrant();
+          return;
+        }
         const view = currentLeaseViewRef.current;
         const viewMatches = view.activeItemId === itemId;
         const nowRetained = view.isRetained && viewMatches;
@@ -144,6 +163,10 @@ export function useActivationClaimEffect({
         if (claimedItemIdRef.current === itemId) applyEvent({ type: 'clearLease', itemId });
         applyEvent({ type: 'retainedSnapshotCleared', itemId });
         releaseRemote(itemId, clientSessionId);
+        return;
+      }
+      if (grantSupersededByState()) {
+        rejectSupersededGrant();
         return;
       }
       adoptClaimResult(resItem, isRetained);
@@ -261,6 +284,14 @@ export function usePollLockSyncEffect({
       applyEvent({ type: 'reclaimStarted', itemId });
       const { attempt, result } = startClaim(itemId, clientSessionId);
       pollAttemptRef.current = attempt.id;
+      // A newer external lock / lease invalidation / revalidation decision may have landed while
+      // this poll claim was in flight; never let a stale poll grant overwrite it.
+      const pollGrantSupersededByState = () => {
+        const current = machineRef.current;
+        return (
+          current.lockState !== null || current.leaseInvalid || current.needsRevalidation
+        );
+      };
       const adoptPollResult = (item: DatasetItem | undefined, patch = true) => {
         if (item && isStatusBlocked(item.status)) {
           if (patch) patchItem(item);
@@ -304,7 +335,10 @@ export function usePollLockSyncEffect({
             const scopeBlocked =
               (view.activeItemId === itemId && isStatusBlocked(view.status)) ||
               isStatusBlocked(resItem?.status);
-            if (stillCurrent && machineRef.current.needsRevalidation) return;
+            if (stillCurrent && pollGrantSupersededByState()) {
+              releaseRemote(itemId, clientSessionId);
+              return;
+            }
             if (stillCurrent && !intentionallyReleasedRef.current.has(itemId) && !scopeBlocked) {
               adoptPollResult(resItem, !newerAttempt && !epochChanged);
             } else {
@@ -314,6 +348,10 @@ export function usePollLockSyncEffect({
           }
           if (!isSameScope(itemId, clientSessionId)) {
             if (!alreadyLeased) releaseRemote(itemId, clientSessionId);
+            return;
+          }
+          if (pollGrantSupersededByState()) {
+            releaseRemote(itemId, clientSessionId);
             return;
           }
           adoptPollResult(resItem);

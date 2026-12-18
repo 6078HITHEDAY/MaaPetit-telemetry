@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { isTargetLocked } from '../draft';
 import type { LabelPickerState, ShapeTarget } from '../types';
-import { computeTransform } from './geometry';
+import { computeTransform } from './useCanvasViewport';
 
 export function useShapePicker({
   canvasRef,

@@ -1,9 +1,8 @@
-import type { DatasetInfo } from '../../../../api/types';
-import { getClassColor } from '../../labelHelpers';
-import type { LabelState, ShapeTarget } from '../types';
+import type { DatasetInfo } from '../../../../../api/types';
+import { getClassColor } from '../../../labelHelpers';
+import type { LabelState, ShapeTarget } from '../../types';
 import { AnnotationPanelControls } from './AnnotationPanelControls';
 import { AnnotationRow } from './AnnotationRow';
-import { polygonAreaPixels } from './annotationMetrics';
 
 export interface AnnotationPanelProps {
   dataset: DatasetInfo | undefined;
@@ -36,6 +35,21 @@ export interface AnnotationPanelProps {
   ) => void;
   onDuplicate: (target: ShapeTarget) => void;
   onDelete: (target: ShapeTarget) => void;
+}
+
+function polygonAreaPixels(
+  points: Array<[number, number]>,
+  imgW: number,
+  imgH: number,
+): number | null {
+  if (imgW <= 0 || imgH <= 0 || points.length < 3) return null;
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x1, y1] = points[i];
+    const [x2, y2] = points[(i + 1) % points.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(sum / 2) * imgW * imgH;
 }
 
 export function AnnotationPanel(props: AnnotationPanelProps) {

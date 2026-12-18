@@ -1,5 +1,5 @@
-import { Modal } from '../../../../components/Modal';
-import type { ConflictModalState, LabelState } from '../types';
+import { Modal } from '../../../../../components/Modal';
+import type { ConflictModalState, LabelState } from '../../types';
 
 export function ConflictModal({
   conflictModal,

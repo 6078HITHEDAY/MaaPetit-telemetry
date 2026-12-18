@@ -1,5 +1,5 @@
-import { SlideOver } from '../../../../components/SlideOver';
-import { getSourceLabel } from '../../labelHelpers';
+import { SlideOver } from '../../../../../components/SlideOver';
+import { getSourceLabel } from '../../../labelHelpers';
 
 function fmtEpoch(ts: number): string {
   if (!ts) return '—';

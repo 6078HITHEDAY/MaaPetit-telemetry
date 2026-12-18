@@ -3,8 +3,8 @@ import {
   hitTestPolygonEdge,
   type CanvasTransform,
   type HandleKind,
-} from '../../labelHelpers';
-import { boxKey, cloneLabelState, findPolygonById } from '../draft';
+} from '../../../labelHelpers';
+import { boxKey, cloneLabelState, findPolygonById } from '../../draft';
 import type {
   DragState,
   HoverEdge,
@@ -12,7 +12,7 @@ import type {
   HoverVertex,
   LabelState,
   ShapeTarget,
-} from '../types';
+} from '../../types';
 import {
   findBoxHandleHit,
   findVertexHit,

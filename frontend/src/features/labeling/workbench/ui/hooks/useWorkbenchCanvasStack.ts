@@ -1,12 +1,12 @@
-import type { DatasetInfo, DatasetItem } from '../../../../api/types';
+import type { DatasetInfo, DatasetItem } from '../../../../../api/types';
 import {
   useCanvasDrawing,
   useCanvasRefs,
   useImageLoader,
   useShapeEditing,
-} from '../canvas';
-import type { DraftAccess } from '../draft';
-import type { WorkbenchState } from '../session';
+} from '../../canvas';
+import type { DraftAccess } from '../../draft';
+import type { WorkbenchState } from '../../session';
 import { useWorkbenchViewport } from './useWorkbenchViewport';
 
 /**

@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { AppIcon } from '../../../../components/Icon';
-import { Select } from '../../../../components/Select';
-import type { DatasetItem } from '../../../../api/types';
-import { getStatusMeta } from '../../labelHelpers';
-import { PAGE_SIZE } from '../dataset';
-import type { ItemLeaseState } from '../types';
-import { DEFAULT_IMAGE_LIST_HEIGHT_RATIO } from './constants';
+import { AppIcon } from '../../../../../components/Icon';
+import { Select } from '../../../../../components/Select';
+import type { DatasetItem } from '../../../../../api/types';
+import { getStatusMeta } from '../../../labelHelpers';
+import { PAGE_SIZE } from '../../dataset';
+import type { ItemLeaseState } from '../../types';
+import { DEFAULT_IMAGE_LIST_HEIGHT_RATIO } from '../hooks/useWorkbenchImageListHeight';
 
 const EMPTY_LEASE: ItemLeaseState = { active: false, owner: '', otherUser: false, otherTab: false };
 

@@ -21,12 +21,25 @@ export function getItemLeaseState(
   };
 }
 
-export const EMPTY_LEASE_STATE: ItemLeaseState = {
-  active: false,
-  owner: '',
-  otherUser: false,
-  otherTab: false,
-};
+/**
+ * Whether draft writes must be blocked for the active item. Besides a real other-lock and the
+ * view-only approved status, a terminal invalid lease (deleted item) and a lease awaiting guarded
+ * revalidation cannot be saved either. Callers use this as the "unsavable draft" flag so dirty
+ * data can still be explicitly discarded instead of trapping the user in a failing save loop.
+ */
+export function isDraftSaveBlocked({
+  lockedByOther,
+  statusViewOnly,
+  leaseInvalid,
+  needsRevalidation,
+}: {
+  lockedByOther: boolean;
+  statusViewOnly: boolean;
+  leaseInvalid: boolean;
+  needsRevalidation: boolean;
+}): boolean {
+  return lockedByOther || statusViewOnly || leaseInvalid || needsRevalidation;
+}
 
 /** Why annotation editing is disabled. Review-only/presentation logic reads these reasons too. */
 export type AnnotationReadOnlyReason =
@@ -116,4 +129,22 @@ export function getAnnotationReadOnlyInfo({
   if (leaseState === 'idle') reasons.push('idle');
   if (leaseState === 'released') reasons.push('released');
   return { readOnly: reasons.length > 0, statusBlocked, reasons };
+}
+
+/** Stable per-tab client session id used to distinguish our own sibling tabs in lease protocols. */
+export function getTabSessionId(): string {
+  const key = 'mp_label_tab_id';
+  try {
+    let id = window.sessionStorage.getItem(key);
+    if (!id) {
+      id =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
 }

@@ -5,10 +5,10 @@ import {
   hitTestPolyVertex,
   type CanvasTransform,
   type HandleKind,
-} from '../../labelHelpers';
-import type { SegPolygon } from '../../../../api/types';
-import { boxKey, findPolygonById, polygonKey } from '../draft';
-import type { LabelState, ShapeTarget } from '../types';
+} from '../../../labelHelpers';
+import type { SegPolygon } from '../../../../../api/types';
+import { boxKey, findPolygonById, polygonKey } from '../../draft';
+import type { LabelState, ShapeTarget } from '../../types';
 
 export interface PointerHitContext {
   draft: LabelState;
@@ -28,7 +28,7 @@ export type PickerHit =
   | { target: { kind: 'box'; idx: number }; locked: boolean }
   | { target: { kind: 'polygon'; id: string }; locked: boolean };
 
-export function hiddenBoxSet(ctx: PointerHitContext): Set<number> {
+function hiddenBoxSet(ctx: PointerHitContext): Set<number> {
   const set = new Set<number>();
   ctx.draft.boxes.forEach((_, i) => {
     if (ctx.hiddenKeys.has(boxKey(i))) set.add(i);

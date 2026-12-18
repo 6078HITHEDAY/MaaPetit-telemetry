@@ -4,9 +4,10 @@ import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../../../../api/client';
 import type { DatasetClassSpec, DatasetItem } from '../../../../api/types';
 import type { WorkbenchState } from '../session';
-import { patchWorkbenchClassesInCache, patchWorkbenchItemInCache } from './cache';
-import { PAGE_SIZE } from './constants';
-import { workbenchItemsQueryKey } from './queryKey';
+import { patchWorkbenchClassesInCache, patchWorkbenchItemInCache, workbenchItemsQueryKey } from './cache';
+
+/** Items fetched per request in the workbench list (the API caps `limit` at 120). */
+export const PAGE_SIZE = 60;
 
 /**
  * Read-only workbench dataset list: query, pagination/filter, page item lookup, cache patching and

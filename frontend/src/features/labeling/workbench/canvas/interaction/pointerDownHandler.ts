@@ -1,6 +1,6 @@
 import type React from 'react';
-import { boxKey, findPolygonById } from '../draft';
-import type { WorkbenchState } from '../session';
+import { boxKey, findPolygonById } from '../../draft';
+import type { WorkbenchState } from '../../session';
 import { createBoxCreateDrag } from './drawHandlers';
 import {
   createMoveBoxDrag,
@@ -17,9 +17,9 @@ import {
   hitPolygonAt,
   type PointerHitContext,
 } from './pointerTargets';
-import type { CanvasRefs } from './useCanvasRefs';
-import type { PointerLifecycle } from './usePointerLifecycle';
-import type { ShapeEditing } from './useShapeEditing';
+import type { CanvasRefs } from '../usePointerInteraction';
+import type { PointerLifecycle } from '../usePointerLifecycle';
+import type { ShapeEditing } from '../useShapeEditing';
 
 export function createPointerDownHandler({
   state,

@@ -17,6 +17,7 @@ import {
   getItemLeaseState,
   getReviewReadiness,
   getTabSessionId,
+  isDraftSaveBlocked,
   useWorkbenchLease,
   useWorkbenchState,
 } from './workbench/session';
@@ -95,10 +96,16 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
   const navigationLockedByOther = readOnly && !canReview;
   const editBlocked = readOnly || (activeItem !== undefined && !canvasReady);
   const interactionBlocked = readOnly;
-  // Saving is blocked only by a real other-lock or an approved (view-only) status; a leased
-  // in_review item is editable by the reviewer, and transient lease states stay annotation
-  // read-only while dirty drafts must still be flushable/guarded safely.
-  const saveBlocked = lockedByOther || statusViewOnly;
+  // Saving is blocked by a real other-lock, an approved (view-only) status, a terminal invalid
+  // lease (deleted item) or a lease awaiting guarded revalidation. A leased in_review item is
+  // editable by the reviewer; in the blocked states the dirty guard must allow leaving via an
+  // explicit discard instead of retrying a save that can never succeed.
+  const saveBlocked = isDraftSaveBlocked({
+    lockedByOther,
+    statusViewOnly,
+    leaseInvalid,
+    needsRevalidation,
+  });
   const resolutionBlockedReason = lockedByOther ? 'lock' : statusViewOnly ? 'status' : null;
   const leaseHeld = activeItem ? session.isLeaseHeldFor(activeItem.id) : false;
 

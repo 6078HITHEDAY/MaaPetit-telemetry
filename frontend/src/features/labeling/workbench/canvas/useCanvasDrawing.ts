@@ -4,8 +4,8 @@ import type { DatasetClassSpec } from '../../../../api/types';
 import { getBoxHandles, getClassColor } from '../../labelHelpers';
 import { boxKey, polygonKey } from '../draft';
 import type { WorkbenchState } from '../session';
-import { computeTransform } from './geometry';
-import type { CanvasRefs } from './useCanvasRefs';
+import { computeTransform } from './useCanvasViewport';
+import type { CanvasRefs } from './usePointerInteraction';
 
 /** Canvas render loop: image, optional mask overlay, YOLO boxes, Seg polygons, previews. */
 export function useCanvasDrawing({

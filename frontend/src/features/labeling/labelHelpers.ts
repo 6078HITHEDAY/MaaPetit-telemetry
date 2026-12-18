@@ -20,7 +20,7 @@ export function getStatusMeta(status: string | undefined): StatusMeta {
   return (status && STATUS_META[status]) || { label: '未知状态', dot: 'var(--text-3)', bg: 'var(--surface-2)', text: 'var(--text-2)' };
 }
 
-export const SOURCE_LABEL: Record<string, string> = {
+const SOURCE_LABEL: Record<string, string> = {
   human: '人工标注',
   ai_mcp: 'AI 预标注',
   rollback: '历史回滚',
@@ -204,7 +204,7 @@ export function hitTestPolyVertex(
   return -1;
 }
 
-export function pointInPolygon(pt: [number, number], points: Array<[number, number]>): boolean {
+function pointInPolygon(pt: [number, number], points: Array<[number, number]>): boolean {
   let inside = false;
   for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
     const xi = points[i][0];
@@ -330,7 +330,7 @@ export function hitTestPolygonBody(polygons: SegPolygon[], hiddenSet: Set<number
   return -1;
 }
 
-export function boxIoU(a: YoloBox, b: YoloBox): number {
+function boxIoU(a: YoloBox, b: YoloBox): number {
   const ax1 = a.cx - a.w / 2;
   const ay1 = a.cy - a.h / 2;
   const ax2 = a.cx + a.w / 2;

@@ -96,7 +96,7 @@ export function draftHasTarget(draft: LabelState, target: ShapeTarget): boolean 
   return draft.polygons.some((p) => p.id === target.id);
 }
 
-export function translateBoxWithinBounds(orig: YoloBox, dx: number, dy: number): YoloBox {
+function translateBoxWithinBounds(orig: YoloBox, dx: number, dy: number): YoloBox {
   return {
     ...orig,
     cx: Math.max(orig.w / 2, Math.min(1 - orig.w / 2, orig.cx + dx)),
@@ -104,7 +104,7 @@ export function translateBoxWithinBounds(orig: YoloBox, dx: number, dy: number):
   };
 }
 
-export function polygonBounds(points: ReadonlyArray<readonly [number, number]>): {
+function polygonBounds(points: ReadonlyArray<readonly [number, number]>): {
   minX: number;
   minY: number;
   maxX: number;
@@ -129,7 +129,7 @@ export function polygonBounds(points: ReadonlyArray<readonly [number, number]>):
  * the same amount. Clamping each vertex independently permanently deforms the polygon whenever
  * one edge reaches the image border.
  */
-export function clampPolygonDelta(
+function clampPolygonDelta(
   points: ReadonlyArray<readonly [number, number]>,
   dx: number,
   dy: number,

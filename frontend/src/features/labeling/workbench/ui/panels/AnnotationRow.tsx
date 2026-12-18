@@ -1,12 +1,12 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { AppIcon } from '../../../../components/Icon';
-import type { ShapeTarget } from '../types';
+import { AppIcon } from '../../../../../components/Icon';
+import type { ShapeTarget } from '../../types';
 
 const INTERACTIVE_SELECTOR =
   'button, input, select, textarea, a, [role="button"], [contenteditable="true"]';
 
 /** True when a pointer event landed on a nested interactive control (not the row body). */
-export function isAnnotationRowInteractiveTarget(target: EventTarget | null): boolean {
+function isAnnotationRowInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR));
 }
 

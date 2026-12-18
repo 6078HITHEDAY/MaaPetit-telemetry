@@ -1426,6 +1426,129 @@ describe('workbench lease Phase 0 scenarios', () => {
     expect(handleRef.current!.session.isLeaseHeldFor(1)).toBe(false);
   });
 
+  it('ignores a stale activation claim grant after an external lock appears', async () => {
+    apiMocks.datasetItems.mockResolvedValue(makeResponse([makeItem()]));
+    let resolveClaim!: (value: { ok: boolean; item: DatasetItem }) => void;
+    apiMocks.claimItem.mockClear();
+    apiMocks.claimItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClaim = resolve;
+        }),
+    );
+    const { qc, handleRef } = renderWorkbench();
+    await waitForActiveItem(handleRef);
+    await waitFor(() => {
+      expect(apiMocks.claimItem).toHaveBeenCalledWith({ itemId: 1, clientSessionId: 'sid' });
+    });
+
+    // Another session takes the item while the initial activation claim is still in flight.
+    setPage(qc, [
+      makeItem({ lock_owner: 'bob', lock_session_id: 'bob-sid', lock_expires_at: 9999999999 }),
+    ]);
+    await waitFor(() => {
+      expect(handleRef.current?.session.lockState?.owner).toBe('bob');
+    });
+
+    await act(async () => {
+      resolveClaim({
+        ok: true,
+        item: makeItem({ lock_owner: ME.login, lock_session_id: 'sid', lock_expires_at: 9999999999 }),
+      });
+    });
+    await flushTicks();
+
+    expect(handleRef.current!.session.lockState?.owner).toBe('bob');
+    expect(handleRef.current!.session.lockedByOther).toBe(true);
+    expect(handleRef.current!.session.hasLease).toBe(false);
+    expect(handleRef.current!.session.leaseState).toBe('lockedByOther');
+    expect(handleRef.current!.session.isLeaseHeldFor(1)).toBe(false);
+    expect(apiMocks.releaseItem).toHaveBeenCalledWith({ itemId: 1, clientSessionId: 'sid' });
+  });
+
+  it('ignores a stale activation claim grant after the lease is marked invalid', async () => {
+    apiMocks.datasetItems.mockResolvedValue(makeResponse([makeItem()]));
+    let resolveClaim!: (value: { ok: boolean; item: DatasetItem }) => void;
+    apiMocks.claimItem.mockClear();
+    apiMocks.claimItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClaim = resolve;
+        }),
+    );
+    const { handleRef } = renderWorkbench();
+    await waitForActiveItem(handleRef);
+    await waitFor(() => {
+      expect(apiMocks.claimItem).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      handleRef.current!.session.markLeaseInvalid(1);
+    });
+    expect(handleRef.current!.session.leaseInvalid).toBe(true);
+
+    await act(async () => {
+      resolveClaim({
+        ok: true,
+        item: makeItem({ lock_owner: ME.login, lock_session_id: 'sid', lock_expires_at: 9999999999 }),
+      });
+    });
+    await flushTicks();
+
+    expect(handleRef.current!.session.leaseInvalid).toBe(true);
+    expect(handleRef.current!.session.hasLease).toBe(false);
+    expect(handleRef.current!.session.leaseState).toBe('released');
+    expect(apiMocks.releaseItem).toHaveBeenCalledWith({ itemId: 1, clientSessionId: 'sid' });
+  });
+
+  it('ignores a stale poll-claim grant after an external lock appears', async () => {
+    apiMocks.datasetItems.mockResolvedValue(makeResponse([makeItem()]));
+    const { qc, handleRef } = renderWorkbench();
+    await waitForInitialLease(handleRef);
+
+    act(() => {
+      handleRef.current!.session.clearLease(1);
+    });
+    await waitFor(() => {
+      expect(handleRef.current?.session.hasLease).toBe(false);
+    });
+
+    let resolvePoll!: (value: { ok: boolean; item: DatasetItem }) => void;
+    apiMocks.claimItem.mockClear();
+    apiMocks.claimItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePoll = resolve;
+        }),
+    );
+    setPage(qc, [makeItem({ lock_expires_at: 111 })]);
+    await waitFor(() => {
+      expect(apiMocks.claimItem).toHaveBeenCalledTimes(1);
+    });
+
+    // Another session takes the item while the idle auto-reclaim is in flight.
+    setPage(qc, [
+      makeItem({ lock_owner: 'bob', lock_session_id: 'bob-sid', lock_expires_at: 9999999999 }),
+    ]);
+    await waitFor(() => {
+      expect(handleRef.current?.session.lockState?.owner).toBe('bob');
+    });
+
+    await act(async () => {
+      resolvePoll({
+        ok: true,
+        item: makeItem({ lock_owner: ME.login, lock_session_id: 'sid', lock_expires_at: 9999999999 }),
+      });
+    });
+    await flushTicks();
+
+    expect(handleRef.current!.session.lockState?.owner).toBe('bob');
+    expect(handleRef.current!.session.lockedByOther).toBe(true);
+    expect(handleRef.current!.session.hasLease).toBe(false);
+    expect(handleRef.current!.session.leaseState).toBe('lockedByOther');
+    expect(apiMocks.releaseItem).toHaveBeenCalledWith({ itemId: 1, clientSessionId: 'sid' });
+  });
+
 });
 
 // Keep the mocked module's API object referenced so TypeScript checks the mock target.

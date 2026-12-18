@@ -1,8 +1,8 @@
 import type { RefObject } from 'react';
-import { AppIcon } from '../../../../components/Icon';
-import type { DatasetInfo } from '../../../../api/types';
-import { getClassColor } from '../../labelHelpers';
-import type { LabelPickerState, LabelState, ShapeTarget } from '../types';
+import { AppIcon } from '../../../../../components/Icon';
+import type { DatasetInfo } from '../../../../../api/types';
+import { getClassColor } from '../../../labelHelpers';
+import type { LabelPickerState, LabelState, ShapeTarget } from '../../types';
 
 export function LabelPickerPopover({
   dataset,

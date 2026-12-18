@@ -1,10 +1,6 @@
 import { ApiError } from './client';
 
 /** Shared API error classification predicates for workbench flows. */
-export function isApiError(err: unknown): err is ApiError {
-  return err instanceof ApiError;
-}
-
 export function apiErrorCode(err: unknown): string {
   return err instanceof ApiError ? String(err.data?.error || '') : '';
 }
@@ -32,10 +28,6 @@ export function isHumanAnnotationProtected(err: unknown): err is ApiError {
     err.status === 409 &&
     err.data?.error === 'human_annotation_protected'
   );
-}
-
-export function isApiConflict(err: unknown): err is ApiError {
-  return err instanceof ApiError && err.status === 409;
 }
 
 export function isNotFound(err: unknown): err is ApiError {

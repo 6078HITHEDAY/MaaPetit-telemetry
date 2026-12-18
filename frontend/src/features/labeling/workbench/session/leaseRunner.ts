@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../../../../api/client';
 import { isItemLocked, isNotFound, lockConflictData } from '../../../../api/errors';
 import type { DatasetItem } from '../../../../api/types';
@@ -90,23 +90,27 @@ export function useLeaseRunner({
   const clientSessionIdRef = useRef(clientSessionId);
   const isDirtyRef = useRef(isDirty);
   const activeItemRef = useRef<DatasetItem | undefined>(activeItem);
-  currentItemIdRef.current = activeItemId;
-  clientSessionIdRef.current = clientSessionId;
-  isDirtyRef.current = isDirty;
-  activeItemRef.current = activeItem;
-
   const currentLeaseViewRef = useRef<LeaseView>({
     activeItemId,
     isRetained: isRetainedActive,
     status: activeStatus,
     blocked: activeStatusBlocked,
   });
-  currentLeaseViewRef.current = {
-    activeItemId,
-    isRetained: isRetainedActive,
-    status: activeStatus,
-    blocked: activeStatusBlocked,
-  };
+
+  // Mirror render props into refs after commit (never during render) so async callbacks still
+  // read the latest values without breaking render purity.
+  useLayoutEffect(() => {
+    currentItemIdRef.current = activeItemId;
+    clientSessionIdRef.current = clientSessionId;
+    isDirtyRef.current = isDirty;
+    activeItemRef.current = activeItem;
+    currentLeaseViewRef.current = {
+      activeItemId,
+      isRetained: isRetainedActive,
+      status: activeStatus,
+      blocked: activeStatusBlocked,
+    };
+  }, [activeItemId, clientSessionId, isDirty, activeItem, isRetainedActive, activeStatus, activeStatusBlocked]);
 
   const commitMachine = useCallback((next: LeaseMachineState) => {
     const prev = machineRef.current;

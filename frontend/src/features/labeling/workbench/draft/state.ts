@@ -13,7 +13,6 @@ export function cloneLabelState(d: LabelState): LabelState {
   };
 }
 
-export const cloneDraft = cloneLabelState;
 
 export function draftFromItem(item: DatasetItem): LabelState {
   const usedIds = new Set<string>();

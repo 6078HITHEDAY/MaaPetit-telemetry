@@ -1,8 +1,8 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { AppIcon } from '../../../../components/Icon';
-import { Modal } from '../../../../components/Modal';
-import type { DatasetClassSpec, DatasetInfo } from '../../../../api/types';
-import { getClassColor } from '../../labelHelpers';
+import { AppIcon } from '../../../../../components/Icon';
+import { Modal } from '../../../../../components/Modal';
+import type { DatasetClassSpec, DatasetInfo } from '../../../../../api/types';
+import { getClassColor } from '../../../labelHelpers';
 
 export function ClassesModal({
   open,

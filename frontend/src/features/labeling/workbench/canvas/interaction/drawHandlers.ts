@@ -1,11 +1,11 @@
-import { applyBoxResize } from '../../labelHelpers';
-import type { DragState, LabelState } from '../types';
+import { applyBoxResize } from '../../../labelHelpers';
+import type { DragState, LabelState } from '../../types';
 import {
   moveBoxInDraft,
   movePolygonVertexInDraft,
   resizeBoxInDraft,
   translatePolygonInDraft,
-} from './shapeGeometry';
+} from '../shapeGeometry';
 
 export type CreateBoxDrag = Extract<DragState, { kind: 'create-box' }>;
 

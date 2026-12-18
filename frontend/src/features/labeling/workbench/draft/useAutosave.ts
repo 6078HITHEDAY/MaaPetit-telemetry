@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { MeResponse } from '../../../../api/types';
 import type { WorkbenchState } from '../session';
@@ -155,13 +155,15 @@ export function useAutosave({
     latestSaveRef,
     epochRef,
   });
-  leaveScopeActionsRef.current = {
-    flushOnLeaveFor,
-    isLeaseHeldFor,
-    releaseKeepalive,
-    latestSaveRef,
-    epochRef,
-  };
+  useLayoutEffect(() => {
+    leaveScopeActionsRef.current = {
+      flushOnLeaveFor,
+      isLeaseHeldFor,
+      releaseKeepalive,
+      latestSaveRef,
+      epochRef,
+    };
+  });
 
   // Route leave / component unmount: the page is still alive, so use a normal fetch. Capture the
   // item active at setup time; a cleanup triggered by an item switch may only touch that captured

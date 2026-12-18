@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DatasetItem } from '../../../../api/types';
 
 export interface RetainedBufferOptions {
@@ -41,7 +41,7 @@ export function useRetainedBuffer({
   const lastKnownSelectedItemRef = useRef<DatasetItem | null>(null);
   const prevDatasetIdRef = useRef(datasetId);
   const pageIdsRef = useRef<Set<number>>(new Set());
-  pageIdsRef.current = new Set(items.map((item) => item.id));
+  const retainedActiveIdRef = useRef<number | null>(null);
 
   // When polling drops the selected item from the current page, retain its last page-backed
   // snapshot immediately (not one render later), so activation never flickers through undefined
@@ -56,8 +56,10 @@ export function useRetainedBuffer({
       : undefined;
   const activeItem: DatasetItem | undefined = pageActiveItem ?? retainedItem;
   const isRetainedActive = Boolean(retainedItem && !pageActiveItem);
-  const retainedActiveIdRef = useRef<number | null>(null);
-  retainedActiveIdRef.current = isRetainedActive ? (retainedItem?.id ?? null) : null;
+  useLayoutEffect(() => {
+    pageIdsRef.current = new Set(items.map((item) => item.id));
+    retainedActiveIdRef.current = isRetainedActive ? (retainedItem?.id ?? null) : null;
+  }, [items, isRetainedActive, retainedItem]);
 
   // Defensive reset when the route switches dataset without unmounting this hook instance.
   useEffect(() => {

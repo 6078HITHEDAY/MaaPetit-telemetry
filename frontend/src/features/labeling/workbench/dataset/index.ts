@@ -1,5 +1,3 @@
-export { PAGE_SIZE } from './constants';
-export { workbenchItemsQueryKey } from './queryKey';
-export { patchWorkbenchItemInCache, patchWorkbenchClassesInCache } from './cache';
-export { useWorkbenchDataset } from './useWorkbenchDataset';
+export { PAGE_SIZE, useWorkbenchDataset } from './useWorkbenchDataset';
+export { patchWorkbenchItemInCache, workbenchItemsQueryKey, patchWorkbenchClassesInCache } from './cache';
 export type { WorkbenchDataset } from './useWorkbenchDataset';
