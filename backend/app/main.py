@@ -37,9 +37,13 @@ SECURITY_HEADERS: dict[str, str] = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
 
-# Endpoints that build archives / run heavy aggregations and must not run unbounded.
+# Endpoints that build archives / run heavy aggregations/rasterization and must not run
+# unbounded. Annotation submit/rollback and batch preannotation import rasterize masks;
+# `/mcp` can invoke the same submit path via `labeling_submit`.
 _HEAVY_PATH_RE = re.compile(
-    r"^/api/(?:"
+    r"^(?:"
+    r"/mcp/?$"
+    r"|/api/(?:"
     r"diff"
     r"|samples/export"
     r"|bundles/download"
@@ -49,13 +53,24 @@ _HEAVY_PATH_RE = re.compile(
     r"|datasets/[^/]+/auto-split"
     r"|datasets/[^/]+/releases"
     r"|datasets/[^/]+/releases/[^/]+/download"
+    r"|datasets/items/[^/]+/annotations"
+    r"|datasets/items/[^/]+/rollback"
+    r"|datasets/[^/]+/preannotations/import"
     r")/?$"
+    r")"
 )
 
-# These paths have a lightweight GET form (status/list) alongside a heavy POST
-# form (run sync / create release): only the POST is semaphore-guarded.
+# These paths have a lightweight GET form (status/list/history or the SPA
+# fallback) alongside a heavy POST form (run sync / create release / submit
+# annotation / MCP tool call): only the POST is semaphore-guarded. Rollback and
+# preannotation import have no lightweight GET form, so they stay guarded on
+# every method.
 _HEAVY_POST_ONLY_RE = re.compile(
-    r"^/api/(?:admin/sync|datasets/[^/]+/releases)/?$"
+    r"^(?:"
+    r"/api/(?:admin/sync|datasets/[^/]+/releases)"
+    r"|/api/datasets/items/[^/]+/annotations"
+    r"|/mcp"
+    r")/?$"
 )
 
 # JSON-RPC MCP transport: authenticated by a Bearer token (no ambient cookie authority),
@@ -141,7 +156,7 @@ async def _run_scheduler_tick(
     sync_releases: bool,
 ) -> None:
     # Imported lazily so module import order stays simple.
-    from app.services.dataset_service import sync_samples_dir
+    from app.services.dataset_curation import sync_samples_dir
     from app.services.telemetry_service import ingest_telemetry_dir
 
     session_factory = app.state.session_factory

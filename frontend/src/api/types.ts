@@ -303,6 +303,7 @@ export interface YoloBox {
 }
 
 export interface SegPolygon {
+  id?: string;
   cls: number;
   points: Array<[number, number]>;
   conf?: number;

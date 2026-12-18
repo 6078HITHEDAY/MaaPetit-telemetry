@@ -42,7 +42,15 @@ export function DatasetOrganizePage() {
   const itemsQ = useQuery({
     queryKey: ['dataset-organize-items', datasetId, splitFilter, statusFilter, debouncedSearchQ, pageOffset],
     queryFn: ({ signal }) =>
-      api.datasetItems(datasetId, splitFilter, statusFilter, debouncedSearchQ.trim(), pageOffset, PAGE_SIZE, signal),
+      api.datasetItems({
+        datasetId,
+        split: splitFilter,
+        status: statusFilter,
+        q: debouncedSearchQ.trim(),
+        offset: pageOffset,
+        limit: PAGE_SIZE,
+        signal,
+      }),
     enabled: Boolean(datasetId),
   });
 
@@ -448,7 +456,7 @@ export function DatasetOrganizePage() {
             key: 'ann',
             label: '标注详情',
             render: (it) => {
-              const cnt = isSeg ? it.polygon_count : it.box_count;
+              const cnt = isSeg ? (it.polygon_count ?? 0) : it.box_count;
               return (
                 <div className="text-[12px] text-[var(--text-2)] space-y-0.5">
                   <div className="text-[var(--text)] font-medium">

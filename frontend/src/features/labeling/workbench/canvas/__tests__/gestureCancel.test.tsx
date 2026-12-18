@@ -1,0 +1,783 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import type React from 'react';
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { DragStateOrNull, LabelState } from '../../types';
+import { polygonKey } from '../../draft';
+import type { DraftAccess } from '../../draft';
+import { usePointerInteraction } from '../usePointerInteraction';
+import { useShapeEditing } from '../useShapeEditing';
+
+function makeDraftAccess(initial: LabelState) {
+  let current = initial;
+  let seq = 7;
+  const access: DraftAccess = {
+    read: () => current,
+    write: (next) => {
+      current = next;
+    },
+    bumpEditSeq: vi.fn(() => {
+      seq += 1;
+      return seq;
+    }),
+    getEditSeq: () => seq,
+  };
+  return { access, bumpEditSeq: access.bumpEditSeq as ReturnType<typeof vi.fn>, getCurrent: () => current, setCurrent: (v: LabelState) => { current = v; } };
+}
+
+describe('gesture cancellation', () => {
+  it('restores the pre-gesture draft and never commits on pointercancel', () => {
+    const before: LabelState = {
+      boxes: [],
+      polygons: [{ id: 'p1', cls: 0, points: [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]] }],
+    };
+    const live: LabelState = {
+      ...before,
+      polygons: [{ id: 'p1', cls: 0, points: [[0.2, 0.2], [0.6, 0.2], [0.6, 0.6]] }],
+    };
+    const draftAccess = makeDraftAccess(live);
+    const dragRef = { current: { kind: 'move-poly', polygonId: 'p1', start: [0.1, 0.1], origPoly: before.polygons[0], origDraft: before, moved: true } as DragStateOrNull };
+    const setDraft = vi.fn();
+    const setPan = vi.fn();
+    const setCanvasCursor = vi.fn();
+    const drawCanvas = vi.fn();
+    const commitDraft = vi.fn();
+    const state = {
+      draft: live,
+      setDraft,
+      hiddenKeys: new Set(),
+      lockedKeys: new Set(),
+      selectedTarget: null,
+      setSelectedTarget: vi.fn(),
+      setHoverTarget: vi.fn(),
+      setHoverHandle: vi.fn(),
+      setHoverVertex: vi.fn(),
+      setHoverEdge: vi.fn(),
+      setCursorLocal: vi.fn(),
+      setCursorNorm: vi.fn(),
+      setCanvasCursor,
+      tool: 'edit',
+      twoClickAnchor: null,
+      setTwoClickAnchor: vi.fn(),
+      drawingPoly: [],
+      setDrawingPoly: vi.fn(),
+      labelPicker: null,
+      pan: { x: 5, y: 5 },
+      setPan,
+    } as unknown as Parameters<typeof usePointerInteraction>[0]['state'];
+    const { result } = renderHook(() =>
+      usePointerInteraction({
+        state,
+        dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+        draftAccess: draftAccess.access,
+        isSeg: true,
+        lockedByOther: false,
+        canvasReady: true,
+        editing: {
+          commitDraft,
+          getLocalAndTransform: vi.fn(),
+          openPickerForShape: vi.fn(),
+          finalizeNewBox: vi.fn(),
+          finishPolygon: vi.fn(),
+          insertPolygonVertex: vi.fn(),
+          deletePolygonVertex: vi.fn(),
+          cancelNewPicker: vi.fn(),
+        } as unknown as Parameters<typeof usePointerInteraction>[0]['editing'],
+        drawCanvas,
+        activeItemId: 1,
+      }),
+    );
+
+    result.current.handlePointerCancel({
+      pointerId: 1,
+      currentTarget: { hasPointerCapture: () => true, releasePointerCapture: vi.fn() },
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+
+    expect(dragRef.current).toBeNull();
+    expect(draftAccess.getCurrent()).toBe(before);
+    expect(setDraft).toHaveBeenCalledWith(before);
+    expect(commitDraft).not.toHaveBeenCalled();
+    expect(drawCanvas).toHaveBeenCalledTimes(1);
+  });
+
+
+  it('cancelNewPicker rolls back a new shape, bumps edit seq and keeps prior dirty state', () => {
+    const prev: LabelState = {
+      boxes: [],
+      polygons: [{ id: 'p1', cls: 0, points: [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]] }],
+    };
+    const current: LabelState = {
+      ...prev,
+      polygons: [...prev.polygons, { id: 'new', cls: 0, points: [[0.2, 0.2], [0.6, 0.2], [0.6, 0.6]] }],
+    };
+    const draftAccess = makeDraftAccess(current);
+    const setDraft = vi.fn();
+    const setUndoStack = vi.fn();
+    const setIsDirty = vi.fn();
+    const setLabelPicker = vi.fn();
+    const state = {
+      draft: current,
+      setDraft,
+      undoStack: [prev],
+      setUndoStack,
+      redoStack: [],
+      setRedoStack: vi.fn(),
+      setIsDirty,
+      setSelectedTarget: vi.fn(),
+      setHoverTarget: vi.fn(),
+      setHoverHandle: vi.fn(),
+      setHoverVertex: vi.fn(),
+      setHoverEdge: vi.fn(),
+      setHiddenKeys: vi.fn(),
+      setLockedKeys: vi.fn(),
+      setLabelPicker,
+      labelPicker: {
+        target: { kind: 'polygon' as const, id: 'new' },
+        x: 0,
+        y: 0,
+        isNew: true,
+        canEditActions: true,
+      },
+      setPickerInput: vi.fn(),
+      setDefaultClass: vi.fn(),
+      useDefaultLabel: true,
+      defaultClass: 0,
+      setDrawingPoly: vi.fn(),
+      drawingPoly: [],
+      zoom: 1,
+      pan: { x: 0, y: 0 },
+    } as unknown as Parameters<typeof useShapeEditing>[0]['state'];
+    const { result } = renderHook(() =>
+      useShapeEditing({
+        state,
+        canvasRef: { current: null },
+        draftAccess: draftAccess.access,
+        imgRef: { current: null },
+        isSeg: true,
+        lockedByOther: false,
+        canvasReady: true,
+      }),
+    );
+
+    result.current.cancelNewPicker();
+
+    expect(draftAccess.getCurrent()).toBe(prev);
+    expect(setDraft).toHaveBeenCalledWith(prev);
+    expect(draftAccess.bumpEditSeq).toHaveBeenCalledTimes(1);
+    expect(setIsDirty).toHaveBeenCalledWith(false);
+    expect(setLabelPicker).toHaveBeenCalledWith(null);
+  });
+});
+
+function makePointerArgs(overrides: Record<string, unknown> = {}) {
+  const draft: LabelState = { boxes: [], polygons: [] };
+  const setDraft = vi.fn();
+  const commitDraft = vi.fn();
+  const finalizeNewBox = vi.fn();
+  const finishPolygon = vi.fn();
+  const drawCanvas = vi.fn();
+  const state = {
+    draft,
+    setDraft,
+    hiddenKeys: new Set(),
+    lockedKeys: new Set(),
+    selectedTarget: null,
+    setSelectedTarget: vi.fn(),
+    setHoverTarget: vi.fn(),
+    setHoverHandle: vi.fn(),
+    setHoverVertex: vi.fn(),
+    setHoverEdge: vi.fn(),
+    setCursorLocal: vi.fn(),
+    setCursorNorm: vi.fn(),
+    setCanvasCursor: vi.fn(),
+    tool: 'edit',
+    twoClickAnchor: null,
+    setTwoClickAnchor: vi.fn(),
+    drawingPoly: [],
+    setDrawingPoly: vi.fn(),
+    labelPicker: null,
+    pan: { x: 0, y: 0 },
+    setPan: vi.fn(),
+  } as unknown as Parameters<typeof usePointerInteraction>[0]['state'];
+  const editing = {
+    commitDraft,
+    getLocalAndTransform: vi.fn(),
+    openPickerForShape: vi.fn(),
+    finalizeNewBox,
+    finishPolygon,
+    insertPolygonVertex: vi.fn(),
+    deletePolygonVertex: vi.fn(),
+    cancelNewPicker: vi.fn(),
+  } as unknown as Parameters<typeof usePointerInteraction>[0]['editing'];
+  return {
+    draft,
+    state,
+    setDraft,
+    commitDraft,
+    finalizeNewBox,
+    finishPolygon,
+    drawCanvas,
+    editing,
+    ...overrides,
+  };
+}
+
+describe('read-only / item-switch mid-gesture interruption', () => {
+  it('rolls back an in-progress box drag when lock is lost and ignores stale pointerup', () => {
+    const before: LabelState = {
+      boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
+      polygons: [],
+    };
+    const live: LabelState = {
+      ...before,
+      boxes: [{ ...before.boxes[0], cx: 0.7 }],
+    };
+    const draftAccess = makeDraftAccess(live);
+    const args = makePointerArgs();
+    const dragRef = {
+      current: {
+        kind: 'move-box',
+        idx: 0,
+        start: [0.5, 0.5],
+        orig: { ...before.boxes[0] },
+        origDraft: before,
+        moved: true,
+      } as DragStateOrNull,
+    };
+    const { result, rerender } = renderHook(
+      ({ locked }: { locked: boolean }) =>
+        usePointerInteraction({
+          state: args.state,
+          dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+          draftAccess: draftAccess.access,
+          isSeg: false,
+          lockedByOther: locked,
+          canvasReady: true,
+          editing: args.editing,
+          drawCanvas: args.drawCanvas,
+          activeItemId: 1,
+        }),
+      { initialProps: { locked: false } },
+    );
+
+    rerender({ locked: true });
+
+    expect(dragRef.current).toBeNull();
+    expect(draftAccess.getCurrent()).toBe(before);
+    expect(args.setDraft).toHaveBeenCalledWith(before);
+    expect(args.commitDraft).not.toHaveBeenCalled();
+    expect(args.drawCanvas).toHaveBeenCalled();
+    expect(args.state.setCanvasCursor).toHaveBeenCalledWith('default');
+
+    result.current.handlePointerUp({
+      pointerId: 1,
+      clientX: 10,
+      clientY: 10,
+      currentTarget: { hasPointerCapture: () => false, releasePointerCapture: vi.fn() },
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+    expect(args.commitDraft).not.toHaveBeenCalled();
+  });
+
+  it('discards an in-progress create-box drag on readonly and never finalizes on stale pointerup', () => {
+    const before: LabelState = { boxes: [], polygons: [] };
+    const draftAccess = makeDraftAccess(before);
+    const args = makePointerArgs();
+    const dragRef = {
+      current: {
+        kind: 'create-box',
+        start: [0.1, 0.1],
+        cur: [0.4, 0.4],
+        startClient: { x: 10, y: 10 },
+        moved: true,
+      } as DragStateOrNull,
+    };
+    const { result, rerender } = renderHook(
+      ({ locked }: { locked: boolean }) =>
+        usePointerInteraction({
+          state: args.state,
+          dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+          draftAccess: draftAccess.access,
+          isSeg: false,
+          lockedByOther: locked,
+          canvasReady: true,
+          editing: args.editing,
+          drawCanvas: args.drawCanvas,
+          activeItemId: 1,
+        }),
+      { initialProps: { locked: false } },
+    );
+
+    rerender({ locked: true });
+    expect(dragRef.current).toBeNull();
+    expect(args.finalizeNewBox).not.toHaveBeenCalled();
+    expect(args.state.setTwoClickAnchor).toHaveBeenCalledWith(null);
+
+    result.current.handlePointerUp({
+      pointerId: 1,
+      clientX: 40,
+      clientY: 40,
+      currentTarget: { hasPointerCapture: () => false, releasePointerCapture: vi.fn() },
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+    expect(args.finalizeNewBox).not.toHaveBeenCalled();
+    expect(args.commitDraft).not.toHaveBeenCalled();
+  });
+
+  it('clears pending polygon vertices on readonly and refuses to finish/commit them', () => {
+    const draft: LabelState = { boxes: [], polygons: [] };
+    const draftAccess = makeDraftAccess(draft);
+    const finishPolygon = vi.fn();
+    const commitDraft = vi.fn();
+    const dragRef = { current: null as DragStateOrNull };
+    const { result, rerender } = renderHook(
+      ({ locked }: { locked: boolean }) => {
+        const [drawingPoly, setDrawingPoly] = useState<Array<[number, number]>>([]);
+        const [twoClickAnchor, setTwoClickAnchor] = useState<[number, number] | null>(null);
+        const state = {
+          draft,
+          setDraft: vi.fn(),
+          hiddenKeys: new Set(),
+          lockedKeys: new Set(),
+          selectedTarget: null,
+          setSelectedTarget: vi.fn(),
+          setHoverTarget: vi.fn(),
+          setHoverHandle: vi.fn(),
+          setHoverVertex: vi.fn(),
+          setHoverEdge: vi.fn(),
+          setCursorLocal: vi.fn(),
+          setCursorNorm: vi.fn(),
+          setCanvasCursor: vi.fn(),
+          tool: 'draw',
+          twoClickAnchor,
+          setTwoClickAnchor,
+          drawingPoly,
+          setDrawingPoly,
+          labelPicker: null,
+          pan: { x: 0, y: 0 },
+          setPan: vi.fn(),
+        } as unknown as Parameters<typeof usePointerInteraction>[0]['state'];
+        const pointer = usePointerInteraction({
+          state,
+          dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+          draftAccess: draftAccess.access,
+          isSeg: true,
+          lockedByOther: locked,
+          canvasReady: true,
+          editing: {
+            commitDraft,
+            getLocalAndTransform: (clientX: number, clientY: number) => ({
+              rect: { width: 100, height: 100 },
+              tf: { ox: 0, oy: 0, drawW: 100, drawH: 100 },
+              lx: clientX,
+              ly: clientY,
+              norm: [clientX / 100, clientY / 100] as [number, number],
+            }),
+            openPickerForShape: vi.fn(),
+            finalizeNewBox: vi.fn(),
+            finishPolygon,
+            insertPolygonVertex: vi.fn(),
+            deletePolygonVertex: vi.fn(),
+            cancelNewPicker: vi.fn(),
+          } as unknown as Parameters<typeof usePointerInteraction>[0]['editing'],
+          drawCanvas: vi.fn(),
+          activeItemId: 1,
+        });
+        return { pointer, drawingPoly };
+      },
+      { initialProps: { locked: false } },
+    );
+    const pointerEvent = (x: number) =>
+      ({
+        button: 0,
+        pointerId: 1,
+        clientX: x,
+        clientY: x,
+        altKey: false,
+        shiftKey: false,
+        preventDefault: vi.fn(),
+        currentTarget: { setPointerCapture: vi.fn() },
+      }) as unknown as React.PointerEvent<HTMLCanvasElement>;
+
+    act(() => {
+      result.current.pointer.handlePointerDown(pointerEvent(10));
+      result.current.pointer.handlePointerDown(pointerEvent(50));
+      result.current.pointer.handlePointerDown(pointerEvent(30));
+    });
+    expect(result.current.drawingPoly).toEqual([
+      [0.1, 0.1],
+      [0.5, 0.5],
+      [0.3, 0.3],
+    ]);
+
+    rerender({ locked: true });
+    expect(result.current.drawingPoly).toEqual([]);
+    expect(draftAccess.getCurrent()).toBe(draft);
+    expect(finishPolygon).not.toHaveBeenCalled();
+    expect(commitDraft).not.toHaveBeenCalled();
+
+    // Further input while read-only cannot add vertices or finish a stale polygon.
+    act(() => {
+      result.current.pointer.handlePointerDown(pointerEvent(20));
+      result.current.pointer.handleDoubleClick({
+        clientX: 20,
+        clientY: 20,
+        preventDefault: vi.fn(),
+      } as unknown as React.MouseEvent<HTMLCanvasElement>);
+    });
+    expect(result.current.drawingPoly).toEqual([]);
+    expect(finishPolygon).not.toHaveBeenCalled();
+    expect(commitDraft).not.toHaveBeenCalled();
+  });
+
+
+  it('discards a drag on item switch without overwriting the new item draft', () => {
+    const oldBefore: LabelState = {
+      boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
+      polygons: [],
+    };
+    const newItemDraft: LabelState = {
+      boxes: [{ cls: 1, cx: 0.2, cy: 0.2, w: 0.1, h: 0.1 }],
+      polygons: [],
+    };
+    const draftAccess = makeDraftAccess(newItemDraft);
+    const args = makePointerArgs();
+    const dragRef = {
+      current: {
+        kind: 'move-box',
+        idx: 0,
+        start: [0.5, 0.5],
+        orig: { ...oldBefore.boxes[0] },
+        origDraft: oldBefore,
+        moved: true,
+      } as DragStateOrNull,
+    };
+    const { result, rerender } = renderHook(
+      ({ itemId }: { itemId: number }) =>
+        usePointerInteraction({
+          state: args.state,
+          dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+          draftAccess: draftAccess.access,
+          isSeg: false,
+          lockedByOther: false,
+          canvasReady: true,
+          editing: args.editing,
+          drawCanvas: args.drawCanvas,
+          activeItemId: itemId,
+        }),
+      { initialProps: { itemId: 1 } },
+    );
+
+    rerender({ itemId: 2 });
+    expect(dragRef.current).toBeNull();
+    expect(draftAccess.getCurrent()).toBe(newItemDraft);
+    expect(args.setDraft).not.toHaveBeenCalled();
+    expect(args.commitDraft).not.toHaveBeenCalled();
+
+    result.current.handlePointerUp({
+      pointerId: 1,
+      currentTarget: { hasPointerCapture: () => false, releasePointerCapture: vi.fn() },
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+    expect(args.commitDraft).not.toHaveBeenCalled();
+    expect(draftAccess.getCurrent()).toBe(newItemDraft);
+  });
+});
+
+
+describe('pointercancel invalidation and window blur interruption', () => {
+  it('pointercancel after an item switch ends the stale drag without restoring the old origDraft', () => {
+    const oldBefore: LabelState = {
+      boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
+      polygons: [],
+    };
+    const newItemDraft: LabelState = {
+      boxes: [{ cls: 1, cx: 0.2, cy: 0.2, w: 0.1, h: 0.1 }],
+      polygons: [],
+    };
+    const draftAccess = makeDraftAccess(newItemDraft);
+    const args = makePointerArgs();
+    const dragRef = { current: null as DragStateOrNull };
+    const { result, rerender } = renderHook(
+      ({ itemId }: { itemId: number }) =>
+        usePointerInteraction({
+          state: args.state,
+          dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+          draftAccess: draftAccess.access,
+          isSeg: false,
+          lockedByOther: false,
+          canvasReady: true,
+          editing: args.editing,
+          drawCanvas: args.drawCanvas,
+          activeItemId: itemId,
+        }),
+      { initialProps: { itemId: 1 } },
+    );
+
+    // Gesture started on item 1, item switched to 2, and a stale pointercancel arrives.
+    rerender({ itemId: 2 });
+    dragRef.current = {
+      kind: 'move-box',
+      idx: 0,
+      start: [0.5, 0.5],
+      orig: { ...oldBefore.boxes[0] },
+      origDraft: oldBefore,
+      moved: true,
+    };
+
+    result.current.handlePointerCancel({
+      pointerId: 1,
+      currentTarget: { hasPointerCapture: () => false, releasePointerCapture: vi.fn() },
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+
+    expect(dragRef.current).toBeNull();
+    expect(draftAccess.getCurrent()).toBe(newItemDraft);
+    expect(args.setDraft).not.toHaveBeenCalled();
+    expect(args.commitDraft).not.toHaveBeenCalled();
+  });
+
+  it('window blur ends an active box drag and restores the pre-gesture draft', () => {
+    const before: LabelState = {
+      boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
+      polygons: [],
+    };
+    const live: LabelState = { ...before, boxes: [{ ...before.boxes[0], cx: 0.8 }] };
+    const draftAccess = makeDraftAccess(live);
+    const args = makePointerArgs();
+    const dragRef = {
+      current: {
+        kind: 'move-box',
+        idx: 0,
+        start: [0.5, 0.5],
+        orig: { ...before.boxes[0] },
+        origDraft: before,
+        moved: true,
+      } as DragStateOrNull,
+    };
+    renderHook(() =>
+      usePointerInteraction({
+        state: args.state,
+        dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+        draftAccess: draftAccess.access,
+        isSeg: false,
+        lockedByOther: false,
+        canvasReady: true,
+        editing: args.editing,
+        drawCanvas: args.drawCanvas,
+        activeItemId: 1,
+      }),
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+
+    expect(dragRef.current).toBeNull();
+    expect(draftAccess.getCurrent()).toBe(before);
+    expect(args.setDraft).toHaveBeenCalledWith(before);
+    expect(args.commitDraft).not.toHaveBeenCalled();
+    expect(args.drawCanvas).toHaveBeenCalled();
+  });
+
+});
+
+describe('pointer down pan and polygon translation fixes', () => {
+  const polygon = {
+    id: 'p1',
+    cls: 0,
+    points: [
+      [0.2, 0.2],
+      [0.5, 0.2],
+      [0.5, 0.5],
+    ] as Array<[number, number]>,
+  };
+
+  function makeSegArgs(lockedKeys: Set<string>, lockedByOther: boolean) {
+    const draft: LabelState = { boxes: [], polygons: [polygon] };
+    const deletePolygonVertex = vi.fn();
+    const setPan = vi.fn();
+    const setCanvasCursor = vi.fn();
+    const preventDefault = vi.fn();
+    const dragRef = { current: null as DragStateOrNull };
+    const state = {
+      draft,
+      setDraft: vi.fn(),
+      hiddenKeys: new Set<string>(),
+      lockedKeys,
+      selectedTarget: { kind: 'polygon', id: 'p1' },
+      setSelectedTarget: vi.fn(),
+      setHoverTarget: vi.fn(),
+      setHoverHandle: vi.fn(),
+      setHoverVertex: vi.fn(),
+      setHoverEdge: vi.fn(),
+      setCursorLocal: vi.fn(),
+      setCursorNorm: vi.fn(),
+      setCanvasCursor,
+      tool: 'edit',
+      twoClickAnchor: null,
+      setTwoClickAnchor: vi.fn(),
+      drawingPoly: [],
+      setDrawingPoly: vi.fn(),
+      labelPicker: null,
+      pan: { x: 5, y: 7 },
+      setPan,
+    } as unknown as Parameters<typeof usePointerInteraction>[0]['state'];
+    const editing = {
+      commitDraft: vi.fn(),
+      getLocalAndTransform: (clientX: number, clientY: number) => ({
+        rect: { width: 100, height: 100 },
+        tf: { ox: 0, oy: 0, drawW: 100, drawH: 100 },
+        lx: clientX,
+        ly: clientY,
+        norm: [clientX / 100, clientY / 100] as [number, number],
+      }),
+      openPickerForShape: vi.fn(),
+      finalizeNewBox: vi.fn(),
+      finishPolygon: vi.fn(),
+      insertPolygonVertex: vi.fn(),
+      deletePolygonVertex,
+      cancelNewPicker: vi.fn(),
+    } as unknown as Parameters<typeof usePointerInteraction>[0]['editing'];
+    const { result } = renderHook(() =>
+      usePointerInteraction({
+        state,
+        dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+        draftAccess: makeDraftAccess(draft).access,
+        isSeg: true,
+        lockedByOther,
+        canvasReady: true,
+        editing,
+        drawCanvas: vi.fn(),
+        activeItemId: 1,
+      }),
+    );
+    return { result, dragRef, state, editing, setPan, setCanvasCursor, deletePolygonVertex, preventDefault };
+  }
+
+  const altDown = (preventDefault = vi.fn()) =>
+    ({
+      button: 0,
+      pointerId: 1,
+      clientX: 20,
+      clientY: 20,
+      altKey: true,
+      shiftKey: false,
+      preventDefault,
+      currentTarget: { setPointerCapture: vi.fn() },
+    }) as unknown as React.PointerEvent<HTMLCanvasElement>;
+
+  it('Alt+drag pans even when the canvas is read-only', () => {
+    const { result, dragRef, setPan, setCanvasCursor, deletePolygonVertex, preventDefault } =
+      makeSegArgs(new Set(), true);
+    result.current.handlePointerDown(altDown(preventDefault));
+    expect(dragRef.current?.kind).toBe('pan');
+    expect(deletePolygonVertex).not.toHaveBeenCalled();
+    expect(setCanvasCursor).toHaveBeenCalledWith('grabbing');
+    expect(preventDefault).toHaveBeenCalled();
+
+    result.current.handlePointerMove({
+      pointerId: 1,
+      clientX: 35,
+      clientY: 50,
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+    expect(setPan).toHaveBeenCalledWith({ x: 20, y: 37 });
+  });
+
+  it('Alt+drag on a locked vertex pans instead of deleting or locking the viewport', () => {
+    const { result, dragRef, deletePolygonVertex } = makeSegArgs(new Set([polygonKey('p1')]), false);
+    result.current.handlePointerDown(altDown());
+    expect(dragRef.current?.kind).toBe('pan');
+    expect(deletePolygonVertex).not.toHaveBeenCalled();
+  });
+
+  it('Alt+click on an unlocked vertex still deletes it', () => {
+    const { result, dragRef, deletePolygonVertex } = makeSegArgs(new Set(), false);
+    result.current.handlePointerDown(altDown());
+    expect(deletePolygonVertex).toHaveBeenCalledWith('p1', 0);
+    expect(dragRef.current).toBeNull();
+  });
+
+  it('whole-polygon drag clamps the delta by the overall bounding box and translates uniformly', () => {
+    const draft: LabelState = {
+      boxes: [],
+      polygons: [
+        {
+          id: 'p1',
+          cls: 0,
+          points: [
+            [0.1, 0.1],
+            [0.4, 0.1],
+            [0.4, 0.5],
+          ],
+        },
+      ],
+    };
+    const draftAccess = makeDraftAccess(draft);
+    const args = makePointerArgs();
+    const dragRef = {
+      current: {
+        kind: 'move-poly',
+        polygonId: 'p1',
+        start: [0.3, 0.3],
+        origPoly: draft.polygons[0],
+        origDraft: draft,
+        moved: false,
+      } as DragStateOrNull,
+    };
+    const setDraft = vi.fn();
+    const state = {
+      ...(args.state as unknown as Record<string, unknown>),
+      draft,
+      setDraft,
+    } as unknown as Parameters<typeof usePointerInteraction>[0]['state'];
+    const editing = {
+      commitDraft: vi.fn(),
+      getLocalAndTransform: () => ({
+        rect: { width: 100, height: 100 },
+        tf: { ox: 0, oy: 0, drawW: 100, drawH: 100 },
+        lx: 100,
+        ly: 100,
+        norm: [1, 1] as [number, number],
+      }),
+      openPickerForShape: vi.fn(),
+      finalizeNewBox: vi.fn(),
+      finishPolygon: vi.fn(),
+      insertPolygonVertex: vi.fn(),
+      deletePolygonVertex: vi.fn(),
+      cancelNewPicker: vi.fn(),
+    } as unknown as Parameters<typeof usePointerInteraction>[0]['editing'];
+    const { result } = renderHook(() =>
+      usePointerInteraction({
+        state,
+        dragRef: dragRef as unknown as Parameters<typeof usePointerInteraction>[0]['dragRef'],
+        draftAccess: draftAccess.access,
+        isSeg: true,
+        lockedByOther: false,
+        canvasReady: true,
+        editing,
+        drawCanvas: vi.fn(),
+        activeItemId: 1,
+      }),
+    );
+
+    result.current.handlePointerMove({
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+    } as unknown as React.PointerEvent<HTMLCanvasElement>);
+
+    const moved = draftAccess.getCurrent().polygons[0].points;
+    // Bounding-box limits: x delta max 1-0.4=0.6, y delta max 1-0.5=0.5.
+    expect(moved).toEqual([
+      [0.7, 0.6],
+      [1.0, 0.6],
+      [1.0, 1.0],
+    ]);
+    // Shape vectors preserved (no per-vertex clamp deformation).
+    expect(moved[1][0] - moved[0][0]).toBeCloseTo(0.3);
+    expect(moved[2][1] - moved[1][1]).toBeCloseTo(0.4);
+    expect(setDraft).toHaveBeenCalledWith(draftAccess.getCurrent());
+    expect(dragRef.current?.kind).toBe('move-poly');
+    if (dragRef.current?.kind === 'move-poly') {
+      expect(dragRef.current.moved).toBe(true);
+    }
+  });
+});

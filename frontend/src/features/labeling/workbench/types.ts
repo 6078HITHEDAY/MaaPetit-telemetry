@@ -8,10 +8,15 @@ export interface LabelState {
 
 export type ToolMode = 'draw' | 'edit';
 
+/** Stable selection identity. Polygons use persisted ids; boxes stay index-based. */
+export type ShapeTarget =
+  | { kind: 'box'; idx: number }
+  | { kind: 'polygon'; id: string };
+
 export type ImgLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
 export interface LabelPickerState {
-  idx: number;
+  target: ShapeTarget;
   x: number;
   y: number;
   isNew: boolean;
@@ -24,6 +29,14 @@ export interface LockState {
   expiresAt: number;
 }
 
+/** Lease badge classification shared by session logic and presentation components. */
+export interface ItemLeaseState {
+  active: boolean;
+  owner: string;
+  otherUser: boolean;
+  otherTab: boolean;
+}
+
 export type ConflictIntent = 'draft' | 'review' | 'approve';
 
 export interface ConflictModalState {
@@ -31,6 +44,8 @@ export interface ConflictModalState {
   serverVersion: number;
   serverItem: DatasetItem;
   intent: ConflictIntent;
+  /** Draft activation generation that produced this conflict (guards A->B->A stale actions). */
+  activationEpoch?: number;
 }
 
 export interface SaveSnapshot {
@@ -40,10 +55,16 @@ export interface SaveSnapshot {
   polygons: SegPolygon[];
   baseVersion: number;
   clientSessionId: string;
-  hasLease: boolean;
   isDirty: boolean;
   autoSave: boolean;
+  /** Actual lock held by another user/tab (not merely annotation read-only). */
   lockedByOther: boolean;
+  /** Whether draft writes are blocked for this snapshot (other lock or blocked status). */
+  saveBlocked?: boolean;
+  /** Lease is awaiting guarded revalidation after a transient heartbeat failure. */
+  needsRevalidation?: boolean;
+  /** Whether this tab currently owns the item lease (false while unverified/invalidated). */
+  leaseHeld?: boolean;
   datasetId: string;
   status: string;
 }
@@ -60,8 +81,15 @@ export interface HoverHandle {
 }
 
 export interface HoverVertex {
-  polyIdx: number;
+  polygonId: string;
   ptIdx: number;
+}
+
+export interface HoverEdge {
+  polygonId: string;
+  segIdx: number;
+  /** Projected anchor point on the segment, normalized to the image. */
+  point: [number, number];
 }
 
 export type DragState =
@@ -81,10 +109,10 @@ export type DragState =
       origDraft: LabelState;
       moved: boolean;
     }
-  | { kind: 'move-vertex'; polyIdx: number; ptIdx: number; origDraft: LabelState; moved: boolean }
+  | { kind: 'move-vertex'; polygonId: string; ptIdx: number; origDraft: LabelState; moved: boolean }
   | {
       kind: 'move-poly';
-      polyIdx: number;
+      polygonId: string;
       start: [number, number];
       origPoly: SegPolygon;
       origDraft: LabelState;

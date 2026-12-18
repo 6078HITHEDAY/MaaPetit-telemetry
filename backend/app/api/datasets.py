@@ -18,25 +18,30 @@ from app.core.security import safe_resolve_under
 from app.db.models import Dataset, DatasetItem, DatasetRelease
 from app.db.session import get_db
 from app.services.auth_service import record_audit, require_permission
-from app.services.dataset_service import (
+from app.services.dataset.datasets import (
     auto_split_dataset,
     batch_update_dataset_items,
-    build_dataset_release,
+    create_dataset,
+    list_datasets,
+    update_dataset_classes,
+)
+from app.services.dataset.items import query_dataset_items, resolve_dataset_file
+from app.services.dataset.leases import (
     claim_dataset_item,
     claim_next_dataset_item,
-    create_dataset,
-    delete_dataset_release,
-    export_dataset_adhoc,
-    get_annotation_history,
-    list_all_releases,
-    list_datasets,
-    query_dataset_items,
     release_dataset_item,
-    resolve_dataset_file,
+)
+from app.services.dataset.mutations import (
+    get_annotation_history,
     review_dataset_item,
     rollback_annotation,
     submit_annotation,
-    update_dataset_classes,
+)
+from app.services.dataset_export import (
+    build_dataset_release,
+    delete_dataset_release,
+    export_dataset_adhoc,
+    list_all_releases,
 )
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -66,6 +71,8 @@ class ReviewBody(BaseModel):
     decision: str  # approved | rejected
     note: str = ""
     client_session_id: str = ""
+    base_version: int | None = None
+    expected_status: str | None = None
 
 
 class RollbackBody(BaseModel):
@@ -113,6 +120,8 @@ class ReleaseBody2(BaseModel):
 class ClaimNextBody(BaseModel):
     client_session_id: str = ""
     exclude_item_id: int | None = None
+    status: str = ""
+    after_id: int | None = None
 
 
 class PreannotationItem(BaseModel):
@@ -239,6 +248,9 @@ async def api_datasets_items(
     q: str = Query(""),
     offset: int = Query(0, ge=0),
     limit: int = Query(24, ge=1, le=120),
+    available_only: bool = Query(False),
+    client_session_id: str = Query(""),
+    locate_item_id: int | None = Query(None),
     user: dict[str, Any] = Depends(require_permission("datasets")),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
@@ -250,6 +262,10 @@ async def api_datasets_items(
         q=q,
         offset=offset,
         limit=limit,
+        actor=user["login"],
+        available_only=available_only,
+        client_session_id=client_session_id,
+        locate_item_id=locate_item_id,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -338,10 +354,26 @@ async def api_dataset_adhoc_export(
 async def api_dataset_claim_next(
     dataset_id: str,
     body: ClaimNextBody | None = Body(default=None),
+    status_filter: str = Query("", alias="status"),
+    after_id_query: int | None = Query(None, alias="after_id"),
     user: dict[str, Any] = Depends(require_permission("annotate")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    effective_status = str(
+        body.status if body and body.status else status_filter
+    ).strip()
+    if effective_status == "in_review" and not user.get("permissions", {}).get(
+        "annotation_review"
+    ):
+        raise HTTPException(
+            status_code=403, detail="missing_permission:annotation_review"
+        )
+    effective_after_id = (
+        body.after_id
+        if body and body.after_id is not None
+        else after_id_query
+    )
     code, payload = await claim_next_dataset_item(
         db,
         settings,
@@ -349,6 +381,8 @@ async def api_dataset_claim_next(
         actor=user["login"],
         session_id=body.client_session_id if body else "",
         exclude_item_id=body.exclude_item_id if body else None,
+        status=effective_status,
+        after_id=effective_after_id,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -464,6 +498,8 @@ async def api_item_review(
         decision=body.decision,
         note=body.note,
         session_id=body.client_session_id,
+        base_version=body.base_version,
+        expected_status=body.expected_status,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -531,6 +567,9 @@ async def api_import_preannotations(
         if code == 200:
             saved += 1
         else:
+            # A failed entry may have returned while still holding a row lock
+            # from the shared batch session; release it before the next item.
+            await db.rollback()
             errors.append({"item_id": entry.item_id, "error": res.get("error")})
     return JSONResponse(status_code=200, content={"ok": True, "saved": saved, "errors": errors})
 

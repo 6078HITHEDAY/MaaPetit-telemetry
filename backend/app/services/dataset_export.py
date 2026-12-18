@@ -27,6 +27,7 @@ from app.core.security import safe_resolve_under
 from app.db.base import utcnow
 from app.db.models import Annotation, Dataset, DatasetItem, DatasetRelease, RawSample
 from app.services.auth_service import record_audit
+from app.services.dataset.items import effective_item_dimensions
 from app.services.dataset_common import _IN_CHUNK, _as_utc, _chunked, _unlink_paths
 from app.services.imaging import format_yolo_txt
 
@@ -40,6 +41,7 @@ VALID_EXPORT_FORMATS: tuple[str, ...] = (
 
 
 def _format_yolo_seg_txt(polygons: list[dict[str, Any]]) -> str:
+    """Format vector labels for YOLO-seg txt."""
     lines: list[str] = []
     for p in polygons:
         if not isinstance(p, dict):
@@ -136,6 +138,7 @@ async def _collect_dataset_archive(
         ann = (
             ann_map.get(it.current_annotation_id) if it.current_annotation_id else None
         )
+        item_w, item_h = effective_item_dimensions(it)
         mask_path: Path | None = None
         if (
             ds.task_type != "yolo"
@@ -167,8 +170,8 @@ async def _collect_dataset_archive(
                 "arc_name": arc_name,
                 "split": it.split,
                 "status": it.status,
-                "width": int(it.width or 1280),
-                "height": int(it.height or 720),
+                "width": item_w,
+                "height": item_h,
                 "version": int(ann.version) if ann else 0,
                 "author": ann.author if ann else "",
                 "boxes": list(ann.boxes or []) if ann else [],
@@ -553,7 +556,7 @@ async def build_dataset_release(
     )
     published = False
     try:
-        total_cnt, split_counts = await _call_archive_writer(
+        total_cnt, split_counts = await _write_dataset_archive_file(
             db,
             settings,
             ds,
@@ -651,7 +654,7 @@ async def export_dataset_adhoc(
     tmp_path = Path(tmp_f.name)
     tmp_f.close()
     try:
-        total_cnt, split_counts = await _call_archive_writer(
+        total_cnt, split_counts = await _write_dataset_archive_file(
             db,
             settings,
             ds,
@@ -869,16 +872,3 @@ async def export_samples_archive(
     except BaseException:
         await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
         raise
-
-
-async def _call_archive_writer(*args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
-    """Route through the facade so the historical test seam keeps working.
-
-    Existing tests monkeypatch ``app.services.dataset_service._write_dataset_archive_file``;
-    after the domain split the implementation lives here, so resolve the facade
-    attribute dynamically at call time.
-    """
-    from app.services import dataset_service as facade
-
-    writer = getattr(facade, "_write_dataset_archive_file", _write_dataset_archive_file)
-    return await writer(*args, **kwargs)

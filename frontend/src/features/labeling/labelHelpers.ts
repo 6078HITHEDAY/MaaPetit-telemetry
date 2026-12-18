@@ -1,4 +1,4 @@
-import type { SegPolygon, YoloBox } from '../../api/types';
+import type { DatasetClassSpec, SegPolygon, YoloBox } from '../../api/types';
 
 export interface StatusMeta {
   label: string;
@@ -48,7 +48,36 @@ const PALETTE: ClassColorStyle[] = [
   { stroke: '#4F46E5', fill: 'rgba(79, 70, 229, 0.10)', fillActive: 'rgba(79, 70, 229, 0.22)', tagBg: '#4F46E5' },
 ];
 
-export function getClassColor(clsId: number): ClassColorStyle {
+function clampChannel(v: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+/** Dataset class RGBA (0..255) -> canvas/list styles, with palette fallback. */
+export function getClassColor(clsId: number, classes?: readonly DatasetClassSpec[]): ClassColorStyle {
+  const spec = classes?.find((c) => c.id === clsId);
+  if (spec && Array.isArray(spec.color) && spec.color.length >= 3) {
+    const r = clampChannel(spec.color[0], 59);
+    const g = clampChannel(spec.color[1], 130);
+    const b = clampChannel(spec.color[2], 246);
+    const rawAlpha = spec.color[3];
+    const alphaNorm =
+      typeof rawAlpha === 'number' && Number.isFinite(rawAlpha)
+        ? rawAlpha > 1
+          ? rawAlpha / 255
+          : rawAlpha
+        : 0.63;
+    const alpha = Math.max(0, Math.min(1, alphaNorm));
+    const rgb = `${r}, ${g}, ${b}`;
+    const fillA = Math.min(0.32, Math.max(0.1, alpha * 0.35));
+    const activeA = Math.min(0.5, Math.max(0.2, fillA * 1.8));
+    return {
+      stroke: `rgb(${rgb})`,
+      fill: `rgba(${rgb}, ${fillA})`,
+      fillActive: `rgba(${rgb}, ${activeA})`,
+      tagBg: `rgb(${rgb})`,
+    };
+  }
   const idx = Math.abs(Math.trunc(clsId)) % PALETTE.length;
   return PALETTE[idx];
 }
@@ -188,6 +217,109 @@ export function pointInPolygon(pt: [number, number], points: Array<[number, numb
   return inside;
 }
 
+/** Closest point on segment AB to P (normalized coordinates), used by polygon edge editing. */
+export function projectPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { t: number; x: number; y: number; dist: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  const x = ax + dx * t;
+  const y = ay + dy * t;
+  return { t, x, y, dist: Math.hypot(px - x, py - y) };
+}
+
+export interface PolygonEdgeHit {
+  segIdx: number;
+  point: [number, number];
+  t: number;
+}
+
+/** Hit-test the nearest visible polygon edge in screen pixels; returns the projected anchor. */
+export function hitTestPolygonEdge(
+  poly: SegPolygon,
+  localX: number,
+  localY: number,
+  tf: CanvasTransform,
+  tolerancePx = 8,
+): PolygonEdgeHit | null {
+  const n = poly.points.length;
+  if (n < 3) return null;
+  let best: (PolygonEdgeHit & { distPx: number }) | null = null;
+  for (let i = 0; i < n; i++) {
+    const a = poly.points[i];
+    const b = poly.points[(i + 1) % n];
+    const ax = tf.ox + a[0] * tf.drawW;
+    const ay = tf.oy + a[1] * tf.drawH;
+    const bx = tf.ox + b[0] * tf.drawW;
+    const by = tf.oy + b[1] * tf.drawH;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((localX - ax) * dx + (localY - ay) * dy) / len2)) : 0;
+    const projX = ax + dx * t;
+    const projY = ay + dy * t;
+    const distPx = Math.hypot(localX - projX, localY - projY);
+    if (distPx <= tolerancePx && (!best || distPx < best.distPx)) {
+      best = {
+        segIdx: i,
+        t,
+        point: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+        distPx,
+      };
+    }
+  }
+  return best ? { segIdx: best.segIdx, point: best.point, t: best.t } : null;
+}
+
+export const MIN_POLYGON_VERTEX_DISTANCE = 1e-4;
+
+/**
+ * Insert a vertex into the polygon edge `segIdx` at `point`, preserving the polygon id.
+ * Rejects out-of-range segments/points, zero-length inserts and near-duplicate vertices.
+ */
+export function insertPolygonVertexAt(
+  poly: SegPolygon,
+  segIdx: number,
+  point: [number, number],
+  minDistance = MIN_POLYGON_VERTEX_DISTANCE,
+): SegPolygon | null {
+  const n = poly.points.length;
+  if (!Number.isInteger(segIdx) || segIdx < 0 || segIdx >= n) return null;
+  const [px, py] = point;
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  if (px < 0 || px > 1 || py < 0 || py > 1) return null;
+  const a = poly.points[segIdx];
+  const b = poly.points[(segIdx + 1) % n];
+  if (
+    Math.hypot(px - a[0], py - a[1]) < minDistance ||
+    Math.hypot(px - b[0], py - b[1]) < minDistance
+  ) {
+    return null;
+  }
+  // Guard against a degenerate/zero-length source edge producing an overlapping vertex.
+  if (Math.hypot(b[0] - a[0], b[1] - a[1]) < minDistance) return null;
+  const nextPoints = poly.points.map(([x, y]) => [x, y] as [number, number]);
+  nextPoints.splice(segIdx + 1, 0, [px, py]);
+  return { ...poly, points: nextPoints };
+}
+
+/** Delete one vertex, enforcing the minimum-3-point polygon invariant. */
+export function deletePolygonVertexAt(poly: SegPolygon, ptIdx: number): SegPolygon | null {
+  if (!Number.isInteger(ptIdx) || ptIdx < 0 || ptIdx >= poly.points.length) return null;
+  if (poly.points.length <= 3) return null;
+  const nextPoints = poly.points
+    .filter((_, i) => i !== ptIdx)
+    .map(([x, y]) => [x, y] as [number, number]);
+  return { ...poly, points: nextPoints };
+}
+
 export function hitTestPolygonBody(polygons: SegPolygon[], hiddenSet: Set<number>, normPt: [number, number]): number {
   for (let i = polygons.length - 1; i >= 0; i--) {
     if (hiddenSet.has(i)) continue;
@@ -196,20 +328,6 @@ export function hitTestPolygonBody(polygons: SegPolygon[], hiddenSet: Set<number
     }
   }
   return -1;
-}
-
-export function getTabSessionId(): string {
-  const key = 'mp_label_tab_id';
-  try {
-    let id = window.sessionStorage.getItem(key);
-    if (!id) {
-      id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      window.sessionStorage.setItem(key, id);
-    }
-    return id;
-  } catch {
-    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  }
 }
 
 export function boxIoU(a: YoloBox, b: YoloBox): number {
@@ -239,15 +357,106 @@ export function mergeBoxes(serverBoxes: YoloBox[], localBoxes: YoloBox[]): YoloB
 }
 
 function samePolygon(a: SegPolygon, b: SegPolygon): boolean {
+  if (a.id && b.id && a.id === b.id) return true;
   if (a.cls !== b.cls || a.points.length !== b.points.length) return false;
   return a.points.every(([ax, ay], i) => Math.hypot(ax - b.points[i][0], ay - b.points[i][1]) < 0.015);
 }
 
+function samePolygonContent(a: SegPolygon, b: SegPolygon): boolean {
+  if (a.cls !== b.cls || a.conf !== b.conf || a.points.length !== b.points.length) return false;
+  return a.points.every(([ax, ay], i) => ax === b.points[i][0] && ay === b.points[i][1]);
+}
+
+/**
+ * Merge server and local polygons deterministically:
+ *  - Same stable id: identical content dedupes (server clone kept); differing content is a local
+ *    edit and replaces the matching server entry in place, preserving server order and additions.
+ *  - No matching id: geometry-equal duplicates are skipped (existing tolerance dedupe), otherwise
+ *    local-only regions are appended. Duplicate server ids keep the first occurrence so the result
+ *    never emits repeated ids.
+ */
 export function mergePolygons(serverPolys: SegPolygon[], localPolys: SegPolygon[]): SegPolygon[] {
-  const merged = serverPolys.map((p) => ({ ...p, points: p.points.map(([x, y]) => [x, y] as [number, number]) }));
+  const clonePoly = (p: SegPolygon): SegPolygon => ({
+    ...p,
+    points: p.points.map(([x, y]) => [x, y] as [number, number]),
+  });
+  const merged: SegPolygon[] = [];
+  const idToIndex = new Map<string, number>();
+  for (const sp of serverPolys) {
+    if (sp.id && idToIndex.has(sp.id)) continue;
+    const copy = clonePoly(sp);
+    if (copy.id) idToIndex.set(copy.id, merged.length);
+    merged.push(copy);
+  }
   for (const lp of localPolys) {
+    if (lp.id) {
+      const existingIdx = idToIndex.get(lp.id);
+      if (existingIdx !== undefined) {
+        if (!samePolygonContent(merged[existingIdx], lp)) {
+          merged[existingIdx] = clonePoly(lp);
+        }
+        continue;
+      }
+    }
     const dup = merged.some((sp) => samePolygon(sp, lp));
-    if (!dup) merged.push({ ...lp, points: lp.points.map(([x, y]) => [x, y] as [number, number]) });
+    if (!dup) {
+      const copy = clonePoly(lp);
+      if (copy.id) idToIndex.set(copy.id, merged.length);
+      merged.push(copy);
+    }
   }
   return merged;
+}
+
+const REGION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+let regionFallbackCounter = 0;
+
+function nextRegionId(used: ReadonlySet<string>): string {
+  const base = 'poly_';
+  for (let attempt = 0; attempt < 100; attempt++) {
+    let token = '';
+    try {
+      const cryptoObj = globalThis.crypto;
+      if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+        token = cryptoObj.randomUUID().replace(/-/g, '').slice(0, 16);
+      }
+    } catch {
+      // fall through to the deterministic fallback below
+    }
+    if (!token) {
+      regionFallbackCounter += 1;
+      token = `${Date.now().toString(36)}${regionFallbackCounter.toString(36)}${Math.random()
+        .toString(36)
+        .slice(2, 10)}`;
+    }
+    const candidate = `${base}${token}`.slice(0, 64);
+    if (!used.has(candidate)) return candidate;
+  }
+  regionFallbackCounter += 1;
+  return `${base}fallback_${regionFallbackCounter.toString(36)}`.slice(0, 64);
+}
+
+/**
+ * Ensure polygon region ids are valid and unique after a conflict merge. Polygons
+ * keep their ids (first occurrence wins); missing, invalid or duplicate ids are
+ * reassigned without dropping shapes.
+ */
+export function resolveCrossShapeRegionIds(
+  polygons: SegPolygon[],
+): { polygons: SegPolygon[] } {
+  const used = new Set<string>();
+  const resolvedPolygons = polygons.map((poly) => {
+    if (poly.id && REGION_ID_PATTERN.test(poly.id) && !used.has(poly.id)) {
+      used.add(poly.id);
+      return poly;
+    }
+    const id = nextRegionId(used);
+    used.add(id);
+    return {
+      ...poly,
+      id,
+      points: poly.points.map(([x, y]) => [x, y] as [number, number]),
+    };
+  });
+  return { polygons: resolvedPolygons };
 }
