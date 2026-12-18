@@ -64,9 +64,19 @@ function setupHeaderActions({
   const releaseMutateAsync = vi.fn(async () => ({ ok: true }));
   const advanceToNextAvailable = vi.fn(async () => {});
   const handleSubmitError = vi.fn(() => true);
+  let pendingDiscardAction: (() => void | Promise<void>) | null = null;
+  const setPendingSwitchId = vi.fn();
+  const setPendingDiscardAction = vi.fn((update: unknown) => {
+    pendingDiscardAction =
+      typeof update === 'function'
+        ? (update as (prev: (() => void | Promise<void>) | null) => (() => void | Promise<void>) | null)(null)
+        : (update as (() => void | Promise<void>) | null);
+  });
 
   const state = {
     statusFilter,
+    setPendingSwitchId,
+    setPendingDiscardAction,
   } as unknown as WorkbenchState;
   const session = {
     releaseCurrentIfClean,
@@ -124,6 +134,13 @@ function setupHeaderActions({
     releaseMutateAsync,
     advanceToNextAvailable,
     handleSubmitError,
+    setPendingSwitchId,
+    setPendingDiscardAction,
+    runPendingDiscard: async () => {
+      const action = pendingDiscardAction;
+      pendingDiscardAction = null;
+      await action?.();
+    },
   };
 }
 
@@ -206,7 +223,7 @@ describe('leaveTo unsaved draft protection', () => {
     expect(auto.navigate).toHaveBeenCalledWith('/organize');
   });
 
-  it('keeps bypassing the dirty guard for an actual other-lock', async () => {
+  it('asks for explicit discard confirmation when a save-blocked draft tries to leave', async () => {
     const h = setupHeaderActions({
       activeItem: makeItem(1, 'pending'),
       isDirty: true,
@@ -219,6 +236,13 @@ describe('leaveTo unsaved draft protection', () => {
     });
     expect(h.notify).not.toHaveBeenCalled();
     expect(h.saveDraftNow).not.toHaveBeenCalled();
+    expect(h.setPendingDiscardAction).toHaveBeenCalledTimes(1);
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.runPendingDiscard();
+    });
+    expect(h.releaseCurrentIfClean).toHaveBeenCalledWith(1);
     expect(h.navigate).toHaveBeenCalledWith('/datasets');
   });
 });

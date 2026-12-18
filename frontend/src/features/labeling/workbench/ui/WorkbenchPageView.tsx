@@ -383,8 +383,11 @@ export function WorkbenchPageView(props: WorkbenchPageViewProps) {
         setClassEdits={state.setClassEdits}
         conflictModal={conflictModal}
         onConflictModalClose={() => state.setConflictModal(null)}
-        pendingSwitchOpen={state.pendingSwitchId !== null}
-        onPendingSwitchClose={() => state.setPendingSwitchId(null)}
+        pendingSwitchOpen={state.pendingSwitchId !== null || state.pendingDiscardAction !== null}
+        onPendingSwitchClose={() => {
+          state.setPendingSwitchId(null);
+          state.setPendingDiscardAction(null);
+        }}
         discardPendingSwitch={commands.discardPendingSwitch}
         saveAndSwitch={commands.saveAndSwitch}
         notify={state.setToastMsg}

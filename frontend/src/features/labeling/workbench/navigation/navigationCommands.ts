@@ -28,6 +28,8 @@ export interface NavigationCommandsOptions {
   setPendingLocateId: WorkbenchState['setPendingLocateId'];
   setPageOffset: WorkbenchState['setPageOffset'];
   setStatusFilter: WorkbenchState['setStatusFilter'];
+  /** Queue an explicit-discard confirmation for a save-blocked dirty draft. */
+  requestDiscardConfirm: (action: () => void | Promise<void>) => void;
   fetchDestinationItem: FetchDestinationItem;
   saveDraftNow: (keepLock?: boolean, preserveRetained?: boolean) => Promise<boolean>;
   claimAndActivate: ClaimAndActivate;
@@ -59,27 +61,15 @@ export function useNavigationCommands({
   setPendingLocateId,
   setPageOffset,
   setStatusFilter,
+  requestDiscardConfirm,
   fetchDestinationItem,
   saveDraftNow,
   claimAndActivate,
   activateClaimed,
   runNextClaim,
 }: NavigationCommandsOptions) {
-  const handleStatusFilterChange = useCallback(
-    async (nextFilter: string) => {
-      if (nextFilter === statusFilter) return;
-      const seq = ++navSeqRef.current;
-      const guard = await guardDirtyDraft({
-        isDirty,
-        activeItem,
-        draftLockedByOther,
-        autoSave,
-        saveDraftNow,
-        notify,
-        unsavedMessage: '当前有未保存修改，请先保存或放弃后再切换筛选',
-        isSeqCurrent: () => seq === navSeqRef.current,
-      });
-      if (guard !== 'proceed') return;
+  const applyStatusFilterChange = useCallback(
+    async (nextFilter: string, seq: number) => {
       let targetItem: DatasetItem | null;
       try {
         targetItem = await fetchDestinationItem(0, 'first', nextFilter);
@@ -101,30 +91,24 @@ export function useNavigationCommands({
       setStatusFilter(nextFilter);
     },
     [
-      activeItem,
-      autoSave,
+      activeItem?.id,
       claimAndActivate,
       clearRetainedSnapshot,
-      draftLockedByOther,
       fetchDestinationItem,
-      isDirty,
       isMounted,
       navSeqRef,
       notify,
       releaseLeaseForSwitch,
-      saveDraftNow,
       setPageOffset,
       setPendingLocateId,
       setSelectedId,
       setStatusFilter,
-      statusFilter,
     ],
   );
 
-  /** Move between pages by claiming the destination boundary item before changing pages. */
-  const changePage = useCallback(
-    async (nextOffset: number, select: 'first' | 'last') => {
-      if (nextOffset === pageOffset || nextOffset < 0) return;
+  const handleStatusFilterChange = useCallback(
+    async (nextFilter: string) => {
+      if (nextFilter === statusFilter) return;
       const seq = ++navSeqRef.current;
       const guard = await guardDirtyDraft({
         isDirty,
@@ -133,10 +117,33 @@ export function useNavigationCommands({
         autoSave,
         saveDraftNow,
         notify,
-        unsavedMessage: '当前有未保存修改，请先保存或放弃后再翻页',
+        unsavedMessage: '当前有未保存修改，请先保存或放弃后再切换筛选',
+        requestDiscardConfirm: () =>
+          requestDiscardConfirm(() => {
+            const nextSeq = ++navSeqRef.current;
+            return applyStatusFilterChange(nextFilter, nextSeq);
+          }),
         isSeqCurrent: () => seq === navSeqRef.current,
       });
       if (guard !== 'proceed') return;
+      await applyStatusFilterChange(nextFilter, seq);
+    },
+    [
+      activeItem,
+      applyStatusFilterChange,
+      autoSave,
+      draftLockedByOther,
+      isDirty,
+      navSeqRef,
+      notify,
+      requestDiscardConfirm,
+      saveDraftNow,
+      statusFilter,
+    ],
+  );
+
+  const applyPageChange = useCallback(
+    async (nextOffset: number, select: 'first' | 'last', seq: number) => {
       let targetItem: DatasetItem | null;
       try {
         targetItem = await fetchDestinationItem(nextOffset, select);
@@ -154,20 +161,76 @@ export function useNavigationCommands({
       await claimAndActivate(targetItem.id, seq, nextOffset, undefined, targetItem);
     },
     [
-      activeItem,
-      autoSave,
       claimAndActivate,
       datasetId,
-      draftLockedByOther,
       fetchDestinationItem,
-      isDirty,
       isMounted,
       navSeqRef,
       notify,
-      pageOffset,
       qc,
+    ],
+  );
+
+  /** Move between pages by claiming the destination boundary item before changing pages. */
+  const changePage = useCallback(
+    async (nextOffset: number, select: 'first' | 'last') => {
+      if (nextOffset === pageOffset || nextOffset < 0) return;
+      const seq = ++navSeqRef.current;
+      const guard = await guardDirtyDraft({
+        isDirty,
+        activeItem,
+        draftLockedByOther,
+        autoSave,
+        saveDraftNow,
+        notify,
+        unsavedMessage: '当前有未保存修改，请先保存或放弃后再翻页',
+        requestDiscardConfirm: () =>
+          requestDiscardConfirm(() => {
+            const nextSeq = ++navSeqRef.current;
+            return applyPageChange(nextOffset, select, nextSeq);
+          }),
+        isSeqCurrent: () => seq === navSeqRef.current,
+      });
+      if (guard !== 'proceed') return;
+      await applyPageChange(nextOffset, select, seq);
+    },
+    [
+      activeItem,
+      applyPageChange,
+      autoSave,
+      draftLockedByOther,
+      isDirty,
+      navSeqRef,
+      notify,
+      pageOffset,
+      requestDiscardConfirm,
       saveDraftNow,
     ],
+  );
+
+  const applyClaimNext = useCallback(
+    async (seq: number) => {
+      if (!datasetId) return;
+      const outcome = await runNextClaim({ excludeItemId: activeItem?.id }, seq);
+      if (outcome.kind === 'stale') return;
+      if (outcome.kind === 'error') {
+        notify(
+          outcome.error instanceof Error && outcome.error.message
+            ? `领取空闲样本失败：${outcome.error.message}`
+            : '领取空闲样本失败',
+        );
+        return;
+      }
+      if (outcome.kind === 'empty') {
+        notify('暂无空闲待标图片');
+        return;
+      }
+      const claimed = outcome.item;
+      activateClaimed(claimed.id, claimed);
+      notify(`已锁定空闲样本：${claimed.name}`);
+      await qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
+    },
+    [activateClaimed, activeItem?.id, datasetId, navSeqRef, notify, qc, runNextClaim],
   );
 
   const claimNextAndSelect = useCallback(async () => {
@@ -181,40 +244,31 @@ export function useNavigationCommands({
       saveDraftNow,
       notify,
       unsavedMessage: '当前有未保存修改，请先保存或放弃后再领取下一张',
+      requestDiscardConfirm: () =>
+        requestDiscardConfirm(() => {
+          const nextSeq = ++navSeqRef.current;
+          return applyClaimNext(nextSeq);
+        }),
       isSeqCurrent: () => seq === navSeqRef.current,
     });
     if (guard !== 'proceed') return;
-    const outcome = await runNextClaim({ excludeItemId: activeItem?.id }, seq);
-    if (outcome.kind === 'stale') return;
-    if (outcome.kind === 'error') {
-      notify(
-        outcome.error instanceof Error && outcome.error.message
-          ? `领取空闲样本失败：${outcome.error.message}`
-          : '领取空闲样本失败',
-      );
-      return;
-    }
-    if (outcome.kind === 'empty') {
-      notify('暂无空闲待标图片');
-      return;
-    }
-    const claimed = outcome.item;
-    activateClaimed(claimed.id, claimed);
-    notify(`已锁定空闲样本：${claimed.name}`);
-    await qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
+    await applyClaimNext(seq);
   }, [
-    activateClaimed,
     activeItem,
+    applyClaimNext,
     autoSave,
     datasetId,
     draftLockedByOther,
     isDirty,
     navSeqRef,
     notify,
-    qc,
-    runNextClaim,
+    requestDiscardConfirm,
     saveDraftNow,
   ]);
 
-  return { handleStatusFilterChange, changePage, claimNextAndSelect };
+  return {
+    handleStatusFilterChange,
+    changePage,
+    claimNextAndSelect,
+  };
 }

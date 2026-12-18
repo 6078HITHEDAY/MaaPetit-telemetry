@@ -27,6 +27,7 @@ export function useKeyboardShortcuts({
   state: Pick<
     WorkbenchState,
     | 'pendingSwitchId'
+    | 'pendingDiscardAction'
     | 'shortcutsOpen'
     | 'historyOpen'
     | 'classesModalOpen'
@@ -64,6 +65,7 @@ export function useKeyboardShortcuts({
 }) {
   const {
     pendingSwitchId,
+    pendingDiscardAction,
     shortcutsOpen,
     historyOpen,
     classesModalOpen,
@@ -149,7 +151,15 @@ export function useKeyboardShortcuts({
         // Single-key shortcuts should not fire while a toolbar/list button has focus.
         if (!(e.ctrlKey || e.metaKey)) return;
       }
-      if (pendingSwitchId !== null || shortcutsOpen || historyOpen || classesModalOpen || conflictModal !== null) return;
+      if (
+        pendingSwitchId !== null ||
+        pendingDiscardAction !== null ||
+        shortcutsOpen ||
+        historyOpen ||
+        classesModalOpen ||
+        conflictModal !== null
+      )
+        return;
 
       const lower = e.key.toLowerCase();
       const editingBlocked = lockedByOther || !canvasReady;
@@ -323,6 +333,7 @@ export function useKeyboardShortcuts({
     labelPicker,
     lockedByOther,
     pendingSwitchId,
+    pendingDiscardAction,
     redo,
     saveDraftNow,
     selectedTarget,

@@ -85,6 +85,7 @@ function setupNavigation({
   const setPageOffset = vi.fn();
   const setStatusFilter = vi.fn();
   const setPendingSwitchId = vi.fn();
+  const setPendingDiscardAction = vi.fn();
   const notify = vi.fn();
   const clearRetainedSnapshot = vi.fn();
   const adoptLease = vi.fn();
@@ -103,6 +104,8 @@ function setupNavigation({
     setSelectedId,
     pendingSwitchId: null,
     setPendingSwitchId,
+    pendingDiscardAction: null,
+    setPendingDiscardAction,
     pendingLocateId: null,
     setPendingLocateId,
     setIsDirty: vi.fn(),
@@ -162,6 +165,7 @@ function setupNavigation({
     setPageOffset,
     setStatusFilter,
     setPendingSwitchId,
+    setPendingDiscardAction,
     notify,
     clearRetainedSnapshot,
     adoptLease,
@@ -610,7 +614,7 @@ describe('dirty-draft navigation guards', () => {
     expect(h.adoptLease).toHaveBeenCalledWith(2, items[1]);
   });
 
-  it('bypasses the dirty guard only for an actual other-lock', async () => {
+  it('asks for explicit discard confirmation before switching away from a save-blocked draft', async () => {
     const items = [makeItem(1), makeItem(2)];
     apiMocks.claimItem.mockResolvedValue({ ok: true, item: items[1] });
     const h = setupNavigation({
@@ -626,10 +630,41 @@ describe('dirty-draft navigation guards', () => {
       await h.result.current.switchToItem(2);
     });
 
-    expect(h.setPendingSwitchId).not.toHaveBeenCalled();
+    expect(h.setPendingSwitchId).toHaveBeenCalledWith(2);
     expect(h.saveDraftNow).not.toHaveBeenCalled();
-    expect(apiMocks.claimItem).toHaveBeenCalledTimes(1);
-    expect(h.adoptLease).toHaveBeenCalledWith(2, items[1]);
+    expect(apiMocks.claimItem).not.toHaveBeenCalled();
+  });
+
+  it('asks for explicit discard confirmation on filter/page/claim when the draft is save-blocked', async () => {
+    const items = [makeItem(1), makeItem(2)];
+    const h = setupNavigation({
+      activeItem: items[0],
+      items,
+      isDirty: true,
+      autoSave: true,
+      lockedByOther: true,
+      draftLockedByOther: true,
+    });
+
+    await act(async () => {
+      await h.result.current.handleStatusFilterChange('in_review');
+    });
+    expect(h.setPendingDiscardAction).toHaveBeenLastCalledWith(expect.any(Function));
+    expect(apiMocks.datasetItems).not.toHaveBeenCalled();
+    expect(h.saveDraftNow).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.result.current.changePage(PAGE_SIZE, 'first');
+    });
+    expect(h.setPendingDiscardAction).toHaveBeenCalledTimes(2);
+    expect(apiMocks.datasetItems).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.result.current.claimNextAndSelect();
+    });
+    expect(h.setPendingDiscardAction).toHaveBeenCalledTimes(3);
+    expect(apiMocks.claimNextItem).not.toHaveBeenCalled();
+    expect(h.saveDraftNow).not.toHaveBeenCalled();
   });
 
   it('stops all guarded navigation flows when the autosave flush fails', async () => {

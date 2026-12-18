@@ -45,12 +45,8 @@ function baseOptions(overrides: Partial<Parameters<typeof guardDirtyDraft>[0]> =
 }
 
 describe('guardDirtyDraft', () => {
-  it('proceeds without saving when clean, missing an active item, or otherwise locked', async () => {
-    for (const overrides of [
-      { isDirty: false },
-      { activeItem: undefined },
-      { draftLockedByOther: true },
-    ]) {
+  it('proceeds without saving when clean or missing an active item', async () => {
+    for (const overrides of [{ isDirty: false }, { activeItem: undefined }]) {
       const opts = baseOptions(overrides);
       await expect(guardDirtyDraft(opts)).resolves.toBe('proceed');
       expect(opts.saveDraftNow).not.toHaveBeenCalled();
@@ -94,7 +90,7 @@ describe('guardDirtyDraft', () => {
     expect(opts.saveDraftNow).not.toHaveBeenCalled();
   });
 
-  it('lets dirty drafts leave when leaseInvalid or needsRevalidation makes the draft unsavable', async () => {
+  it('asks for explicit discard confirmation when leaseInvalid or needsRevalidation blocks saving', async () => {
     for (const flags of [
       { leaseInvalid: true, needsRevalidation: false },
       { leaseInvalid: false, needsRevalidation: true },
@@ -105,19 +101,35 @@ describe('guardDirtyDraft', () => {
         ...flags,
       });
       expect(saveBlocked).toBe(true);
-      const opts = baseOptions({ draftLockedByOther: saveBlocked, autoSave: true });
-      await expect(guardDirtyDraft(opts)).resolves.toBe('proceed');
+      const requestDiscardConfirm = vi.fn();
+      const opts = baseOptions({
+        draftLockedByOther: saveBlocked,
+        autoSave: true,
+        requestDiscardConfirm,
+      });
+      await expect(guardDirtyDraft(opts)).resolves.toBe('ask');
+      expect(requestDiscardConfirm).toHaveBeenCalledTimes(1);
       expect(opts.saveDraftNow).not.toHaveBeenCalled();
       expect(opts.notify).not.toHaveBeenCalled();
     }
   });
 
-  it('asks before a row switch for save-blocked drafts via the command-layer modal path', async () => {
-    // requestSwitch is only set by switchToItem when autoSave is off; for save-blocked states the
-    // command layer opens the modal directly (covered in pageHelpers). The guard itself must not
-    // run a failing save for unsavable drafts.
+  it('asks for explicit discard confirmation on row switches for save-blocked drafts', async () => {
+    const setPendingSwitchId = vi.fn();
+    const opts = baseOptions({
+      draftLockedByOther: true,
+      autoSave: true,
+      requestSwitch: { targetId: 9, setPendingSwitchId },
+    });
+    await expect(guardDirtyDraft(opts)).resolves.toBe('ask');
+    expect(setPendingSwitchId).toHaveBeenCalledWith(9);
+    expect(opts.saveDraftNow).not.toHaveBeenCalled();
+  });
+
+  it('notifies and stops save-blocked navigation when no confirmation UI is available', async () => {
     const opts = baseOptions({ draftLockedByOther: true, autoSave: true });
-    await expect(guardDirtyDraft(opts)).resolves.toBe('proceed');
+    await expect(guardDirtyDraft(opts)).resolves.toBe('stop');
+    expect(opts.notify).toHaveBeenCalledWith('当前有未保存修改，请先保存或放弃后再翻页');
     expect(opts.saveDraftNow).not.toHaveBeenCalled();
   });
 });

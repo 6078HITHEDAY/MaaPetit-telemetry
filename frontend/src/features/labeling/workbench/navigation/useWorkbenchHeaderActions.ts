@@ -59,7 +59,17 @@ export function useWorkbenchHeaderActions({
 
   const leaveTo = useCallback(
     async (path: string) => {
-      if (isDirty && activeItem && !draftLockedByOther) {
+      if (isDirty && activeItem) {
+        if (draftLockedByOther) {
+          // Save-blocked draft: never drop edits silently or retry an impossible save; ask for
+          // explicit discard confirmation through the shared unsaved-switch modal.
+          state.setPendingSwitchId(null);
+          state.setPendingDiscardAction(() => async () => {
+            await releaseCurrentIfClean(activeItem.id);
+            navigate(path);
+          });
+          return;
+        }
         if (!autoSave) {
           // Match tab/filter/page/claim switching: never silently drop an unsaved draft.
           notify('当前有未保存修改，请先保存或放弃后再离开');
@@ -67,12 +77,23 @@ export function useWorkbenchHeaderActions({
         }
         const ok = await saveDraftNow(false);
         if (!ok) return;
-      } else if (activeItem) {
-        await releaseCurrentIfClean(activeItem.id);
+        navigate(path);
+        return;
       }
+      if (activeItem) await releaseCurrentIfClean(activeItem.id);
       navigate(path);
     },
-    [activeItem, autoSave, draftLockedByOther, isDirty, navigate, notify, releaseCurrentIfClean, saveDraftNow],
+    [
+      activeItem,
+      autoSave,
+      draftLockedByOther,
+      isDirty,
+      navigate,
+      notify,
+      releaseCurrentIfClean,
+      saveDraftNow,
+      state,
+    ],
   );
 
   const takeoverSameTab = useCallback(async () => {

@@ -177,6 +177,8 @@ export function useWorkbenchNavigation({
     setSelectedId,
     pendingSwitchId,
     setPendingSwitchId,
+    pendingDiscardAction,
+    setPendingDiscardAction,
     pendingLocateId,
     setPendingLocateId,
     setIsDirty,
@@ -272,14 +274,36 @@ export function useWorkbenchNavigation({
     ],
   );
 
+  const requestDiscardConfirm = useCallback(
+    (action: () => void | Promise<void>) => {
+      setPendingSwitchId(null);
+      setPendingDiscardAction(() => action);
+    },
+    [setPendingDiscardAction, setPendingSwitchId],
+  );
+
   const discardPendingSwitch = useCallback(() => {
-    if (pendingSwitchId === null) return;
-    setPendingSwitchId(null);
-    const seq = ++navSeqRef.current;
-    void claimAndActivate(pendingSwitchId, seq).then((outcome) => {
-      if (outcome === 'ok') setIsDirty(false);
-    });
-  }, [claimAndActivate, pendingSwitchId, navSeqRef, setIsDirty, setPendingSwitchId]);
+    if (pendingSwitchId !== null) {
+      setPendingSwitchId(null);
+      const seq = ++navSeqRef.current;
+      void claimAndActivate(pendingSwitchId, seq).then((outcome) => {
+        if (outcome === 'ok') setIsDirty(false);
+      });
+      return;
+    }
+    if (pendingDiscardAction === null) return;
+    setPendingDiscardAction(null);
+    setIsDirty(false);
+    void Promise.resolve(pendingDiscardAction()).catch(() => {});
+  }, [
+    claimAndActivate,
+    pendingDiscardAction,
+    pendingSwitchId,
+    navSeqRef,
+    setIsDirty,
+    setPendingDiscardAction,
+    setPendingSwitchId,
+  ]);
 
   const saveAndSwitch = useCallback(async () => {
     if (pendingSwitchId === null) return;
@@ -335,6 +359,7 @@ export function useWorkbenchNavigation({
     setPendingLocateId,
     setPageOffset,
     setStatusFilter,
+    requestDiscardConfirm,
     fetchDestinationItem,
     saveDraftNow,
     claimAndActivate,

@@ -12,6 +12,7 @@ function makeShortcutState(
 ): Parameters<typeof useKeyboardShortcuts>[0]['state'] {
   const state = {
     pendingSwitchId: null,
+    pendingDiscardAction: null,
     shortcutsOpen: false,
     historyOpen: false,
     classesModalOpen: false,

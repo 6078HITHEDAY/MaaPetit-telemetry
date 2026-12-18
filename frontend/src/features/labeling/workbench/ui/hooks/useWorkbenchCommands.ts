@@ -6,9 +6,10 @@ import type { WorkbenchShortcutCommands } from '../../shortcuts';
 /**
  * Page navigation/action commands.
  *
- * - When the active item became save-blocked (external in_review/approved or another lock) while
- *   a dirty draft exists, an item switch opens the confirm modal instead of failing inside
- *   `saveDraftNow()`. Paging/back still proceed (navigation treats saveBlocked as a discard guard).
+ * - When the active item became save-blocked (external lock, view-only status, invalid lease or
+ *   pending revalidation) while a dirty draft exists, an item switch opens the confirm modal
+ *   instead of failing inside `saveDraftNow()`; filter/page/claim/leave flows queue the same
+ *   explicit-discard confirmation.
  */
 export function useWorkbenchCommands({
   state,

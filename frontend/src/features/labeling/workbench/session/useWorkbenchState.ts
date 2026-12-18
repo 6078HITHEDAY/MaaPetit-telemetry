@@ -19,6 +19,8 @@ export function useWorkbenchState(initialItemId: number | null) {
   // Item that must be shown but may live on another page; drives the page-locate search below.
   const [pendingLocateId, setPendingLocateId] = useState<number | null>(initialItemId);
   const [pendingSwitchId, setPendingSwitchId] = useState<number | null>(null);
+  // Deferred navigation/leave action awaiting explicit discard confirmation for a save-blocked draft.
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void | Promise<void>) | null>(null);
 
   // LabelImg mode & preferences
   const [tool, setTool] = useState<ToolMode>('draw');
@@ -86,6 +88,8 @@ export function useWorkbenchState(initialItemId: number | null) {
     setPendingLocateId,
     pendingSwitchId,
     setPendingSwitchId,
+    pendingDiscardAction,
+    setPendingDiscardAction,
     tool,
     setTool,
     useDefaultLabel,
