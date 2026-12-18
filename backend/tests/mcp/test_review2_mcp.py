@@ -417,3 +417,55 @@ async def test_labeling_lock_claim_rejects_approved_and_in_review_items(test_env
             assert item is not None
             assert item.status == protected_status
             assert (item.lock_owner or "") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_id",
+    [0, -1, "abc", 2_147_483_648, "2147483648", 2_147_483_649],
+)
+async def test_labeling_item_ids_outside_postgres_int32_are_rejected(test_env, bad_id):
+    from app.mcp.handler import _execute_tool
+
+    settings = test_env["settings"]
+    user = {
+        "login": "alice_maint",
+        "tier": "maintainer",
+        "tier_code": "L3",
+        "tier_label": "视觉维护者",
+        "tier_rank": 3,
+        "token_id": "t-id-range",
+        "token_scopes": ["dataset:read", "labeling:write"],
+        "permissions": {"annotation_review": True, "annotate": True, "datasets": True},
+        "allowed_datasets": [],
+    }
+    async with test_env["app"].state.session_factory() as db:
+        ok, payload = await _execute_tool(
+            db=db,
+            settings=settings,
+            user=user,
+            name="labeling_lock",
+            args={"action": "claim", "item_ids": [bad_id]},
+            http_client=None,
+            eff_scopes={"dataset:read", "labeling:write"},
+            policy={"global_write_enabled": True},
+        )
+        assert ok is False
+        assert payload["error"] == "invalid_item_id"
+        assert not db.in_transaction()
+
+        ok, payload = await _execute_tool(
+            db=db,
+            settings=settings,
+            user=user,
+            name="labeling_submit",
+            args={"submissions": [{"item_id": bad_id, "boxes": []}]},
+            http_client=None,
+            eff_scopes={"dataset:read", "labeling:write"},
+            policy={"global_write_enabled": True},
+        )
+        assert ok is False
+        assert payload["results"] == [
+            {"item_id": 0, "ok": False, "error": "invalid_item_id"}
+        ]
+        assert not db.in_transaction()

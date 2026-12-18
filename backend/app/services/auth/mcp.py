@@ -15,7 +15,7 @@ from app.core.security import sha256_hex
 from app.db.base import utcnow
 from app.db.models import CatalogOverride, McpToken, User
 from app.core.scopes import expand_effective_scopes, normalize_requested_scopes
-from app.services.auth_core import (
+from app.services.auth.core import (
     DEFAULT_MCP_POLICY,
     _as_utc,
     _identity_for_login,
@@ -26,7 +26,7 @@ from app.services.auth_core import (
     _token_owner_filter,
     record_audit,
 )
-from app.services.auth_identity import resolve_user_access
+from app.services.auth.identity import resolve_user_access
 
 
 async def get_mcp_policy(db: AsyncSession) -> dict[str, Any]:

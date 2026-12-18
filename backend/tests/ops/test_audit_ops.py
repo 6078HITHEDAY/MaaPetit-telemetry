@@ -10,7 +10,7 @@ import pytest
 
 from app.core import security as security_module
 from app.core.security import sign_token
-from app.services import auth_identity as auth_identity_module
+from app.services.auth import identity as auth_identity_module
 from app.services import github_service as github_service_module
 from app.services.auth_service import SESSION_COOKIE, STATE_COOKIE, issue_download_sig
 from app.services.github_service import GitHubService

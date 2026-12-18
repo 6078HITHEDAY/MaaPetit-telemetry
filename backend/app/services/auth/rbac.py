@@ -24,8 +24,8 @@ from app.db.models import (
     McpToken,
     User,
 )
-from app.services.auth_auto_grant import get_repo_access_policy
-from app.services.auth_core import (
+from app.services.auth.auto_grant import get_repo_access_policy
+from app.services.auth.core import (
     _as_utc,
     _find_identity_row,
     _identity_for_roster_mutation,

@@ -22,7 +22,7 @@ from app.core.security import hmac_anon_client, sha256_hex
 from app.db.base import utcnow
 from app.db.models import TelemetryEvent, TelemetryIngestCheckpoint
 from app.services.github_service import normalize_version
-from app.services.telemetry_common import (
+from app.services.telemetry.common import (
     NOISE_ACTIONS,
     _fmt_day_from_stem,
     _is_valid_day,

@@ -12,6 +12,7 @@ import uuid
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.concurrency import raster_slot
 from app.core.config import Settings
 from app.core.security import safe_resolve_under
 from app.db.base import utcnow
@@ -40,7 +41,6 @@ from app.services.dataset.locking import (
 from app.services.imaging import (
     rasterize_polygons_to_mask,
     validate_polygons,
-    validate_region_ids,
     validate_yolo_boxes,
 )
 
@@ -149,7 +149,6 @@ def _validate_submission_payload(
         if ds.task_type == "seg"
         else []
     )
-    validate_region_ids(clean_polys)
     return clean_boxes, clean_polys
 
 
@@ -301,13 +300,14 @@ async def submit_annotation(
             tmp_mask = _mask_temp_path(settings, ds, item)
             if tmp_mask is None:
                 return 400, {"ok": False, "error": "invalid_mask_path"}
-            await asyncio.to_thread(
-                rasterize_polygons_to_mask,
-                raster_w,
-                raster_h,
-                clean_polys,
-                tmp_mask,
-            )
+            async with raster_slot(settings.heavy_concurrency):
+                await asyncio.to_thread(
+                    rasterize_polygons_to_mask,
+                    raster_w,
+                    raster_h,
+                    clean_polys,
+                    tmp_mask,
+                )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
         pre_key = (raster_w, raster_h, clean_polys)
@@ -384,13 +384,14 @@ async def submit_annotation(
                     await asyncio.to_thread(tmp_mask.unlink, missing_ok=True)
                     tmp_mask = None
                 try:
-                    await asyncio.to_thread(
-                        rasterize_polygons_to_mask,
-                        raster_w,
-                        raster_h,
-                        clean_polys,
-                        mpath,
-                    )
+                    async with raster_slot(settings.heavy_concurrency):
+                        await asyncio.to_thread(
+                            rasterize_polygons_to_mask,
+                            raster_w,
+                            raster_h,
+                            clean_polys,
+                            mpath,
+                        )
                 except (ValueError, TypeError) as exc:
                     return 400, {
                         "ok": False,
@@ -503,65 +504,75 @@ async def review_dataset_item(
     item = await _lock_item_row(db, item_id)
     if item is None:
         return 404, {"ok": False, "error": "item_not_found"}
-    now = utcnow()
-    blocked = await lock_conflict_response(
-        db,
-        item,
-        actor=reviewer,
-        session_id=session_id,
-        now=now,
-    )
-    if blocked is not None:
-        return blocked
-    if item.current_annotation_id is None:
-        return 409, {"ok": False, "error": "no_annotation_to_review"}
-
-    current_annotation = await db.get(Annotation, item.current_annotation_id)
-    current_version = max(
-        int(getattr(item, "annotation_version", 0) or 0),
-        int(current_annotation.version if current_annotation else 0),
-    )
-    version_conflict = base_version is not None and int(base_version) != current_version
-    status_conflict = expected_status is not None and str(expected_status) != item.status
-    # Status precondition failures take precedence over version conflicts: a
-    # status-only conflict must not masquerade as annotation content drift
-    # (server_version == base_version), which would make the client open a
-    # merge dialog for an item that is no longer reviewable in its old state.
-    if status_conflict:
-        return 409, {
-            "ok": False,
-            "error": "status_conflict",
-            "expected_status": expected_status,
-            "server_status": item.status,
-            "server_version": current_version,
-            "item": await _serialize_item(db, item),
-        }
-    if version_conflict:
-        return await _version_conflict_response(
+    locked = True
+    committed = False
+    try:
+        now = utcnow()
+        blocked = await lock_conflict_response(
             db,
             item,
-            server_version=current_version,
-            base_version=base_version,
+            actor=reviewer,
+            session_id=session_id,
+            now=now,
         )
+        if blocked is not None:
+            return blocked
+        if item.current_annotation_id is None:
+            return 409, {"ok": False, "error": "no_annotation_to_review"}
 
-    item.status = decision
-    item.reviewed_by = normalize_actor(reviewer)
-    item.review_note = str(note or "").strip()[:500]
-    item.reviewed_at = now
-    item.lock_owner = ""
-    item.lock_session_id = ""
-    item.lock_expires_at = None
-    await record_audit(
-        db,
-        actor=reviewer,
-        actor_tier=reviewer_tier,
-        category="annotation",
-        action=f"review_{decision}",
-        target=f"{item.dataset_id}:{item.id}",
-        detail={"note": item.review_note},
-    )
-    await db.commit()
-    return 200, {"ok": True, "item": await _serialize_item(db, item)}
+        current_annotation = await db.get(Annotation, item.current_annotation_id)
+        current_version = max(
+            int(getattr(item, "annotation_version", 0) or 0),
+            int(current_annotation.version if current_annotation else 0),
+        )
+        version_conflict = base_version is not None and int(base_version) != current_version
+        status_conflict = expected_status is not None and str(expected_status) != item.status
+        # Status precondition failures take precedence over version conflicts: a
+        # status-only conflict must not masquerade as annotation content drift
+        # (server_version == base_version), which would make the client open a
+        # merge dialog for an item that is no longer reviewable in its old state.
+        if status_conflict:
+            return 409, {
+                "ok": False,
+                "error": "status_conflict",
+                "expected_status": expected_status,
+                "server_status": item.status,
+                "server_version": current_version,
+                "item": await _serialize_item(db, item),
+            }
+        if version_conflict:
+            return await _version_conflict_response(
+                db,
+                item,
+                server_version=current_version,
+                base_version=base_version,
+            )
+
+        item.status = decision
+        item.reviewed_by = normalize_actor(reviewer)
+        item.review_note = str(note or "").strip()[:500]
+        item.reviewed_at = now
+        item.lock_owner = ""
+        item.lock_session_id = ""
+        item.lock_expires_at = None
+        await record_audit(
+            db,
+            actor=reviewer,
+            actor_tier=reviewer_tier,
+            category="annotation",
+            action=f"review_{decision}",
+            target=f"{item.dataset_id}:{item.id}",
+            detail={"note": item.review_note},
+        )
+        await db.commit()
+        committed = True
+        return 200, {"ok": True, "item": await _serialize_item(db, item)}
+    finally:
+        if locked and not committed:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
 
 
 async def get_annotation_history(
@@ -646,7 +657,6 @@ async def rollback_annotation(
     try:
         clean_boxes = validate_yolo_boxes(list(ann.boxes or []), valid_cls)
         clean_polys = validate_polygons(list(ann.polygons or []), valid_cls)
-        validate_region_ids(clean_polys)
     except (ValueError, TypeError) as exc:
         return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
 
@@ -654,21 +664,24 @@ async def rollback_annotation(
     published_mask_path: Path | None = None
     locked = False
     committed = False
+    pre_key: tuple[int, int, list[dict[str, Any]]] | None = None
     if ds.task_type == "seg":
         raster_w, raster_h = _seg_raster_dimensions(item)
         try:
             tmp_mask = _mask_temp_path(settings, ds, item)
             if tmp_mask is None:
                 return 400, {"ok": False, "error": "invalid_mask_path"}
-            await asyncio.to_thread(
-                rasterize_polygons_to_mask,
-                raster_w,
-                raster_h,
-                clean_polys,
-                tmp_mask,
-            )
+            async with raster_slot(settings.heavy_concurrency):
+                await asyncio.to_thread(
+                    rasterize_polygons_to_mask,
+                    raster_w,
+                    raster_h,
+                    clean_polys,
+                    tmp_mask,
+                )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
+        pre_key = (raster_w, raster_h, clean_polys)
 
     try:
         # ---- authoritative row-locked transaction ----
@@ -726,20 +739,25 @@ async def rollback_annotation(
             mpath = safe_resolve_under(Path(settings.datasets_dir), mask_rel)
             if mpath is None:
                 return 400, {"ok": False, "error": "invalid_mask_path"}
-            if tmp_mask is not None:
+            raster_w, raster_h = _seg_raster_dimensions(item)
+            fresh_key = (raster_w, raster_h, clean_polys)
+            if tmp_mask is not None and pre_key == fresh_key:
                 mpath.parent.mkdir(parents=True, exist_ok=True)
                 await asyncio.to_thread(os.replace, tmp_mask, mpath)
                 tmp_mask = None
             else:
-                raster_w, raster_h = _seg_raster_dimensions(item)
+                if tmp_mask is not None:
+                    await asyncio.to_thread(tmp_mask.unlink, missing_ok=True)
+                    tmp_mask = None
                 try:
-                    await asyncio.to_thread(
-                        rasterize_polygons_to_mask,
-                        raster_w,
-                        raster_h,
-                        clean_polys,
-                        mpath,
-                    )
+                    async with raster_slot(settings.heavy_concurrency):
+                        await asyncio.to_thread(
+                            rasterize_polygons_to_mask,
+                            raster_w,
+                            raster_h,
+                            clean_polys,
+                            mpath,
+                        )
                 except (ValueError, TypeError) as exc:
                     return 400, {
                         "ok": False,

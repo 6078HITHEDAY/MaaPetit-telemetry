@@ -12,13 +12,13 @@ from app.core.config import Settings
 from app.core.rbac import tier_rank
 from app.db.base import utcnow
 from app.db.models import AccessRequest
-from app.services.auth_core import (
+from app.services.auth.core import (
     _as_utc,
     _identity_for_login,
     _identity_owned_by,
     record_audit,
 )
-from app.services.auth_rbac import mutate_roster
+from app.services.auth.rbac import mutate_roster
 
 
 async def create_access_request(

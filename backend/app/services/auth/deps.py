@@ -13,9 +13,9 @@ from app.core.rbac import TIERS, permissions_for_tier, tier_meta
 from app.core.security import PURPOSE_SESSION, verify_token
 from app.db.session import get_db
 from app.core.scopes import normalize_requested_scopes
-from app.services.auth_core import SESSION_COOKIE
-from app.services.auth_identity import build_user_context
-from app.services.auth_mcp import verify_mcp_bearer_token
+from app.services.auth.core import SESSION_COOKIE
+from app.services.auth.identity import build_user_context
+from app.services.auth.mcp import verify_mcp_bearer_token
 
 logger = logging.getLogger(__name__)
 

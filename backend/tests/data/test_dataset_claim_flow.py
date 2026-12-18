@@ -369,3 +369,138 @@ def test_locking_predicates_normalize_naive_now():
             .all()
         ) == [row_id]
     engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_review_early_conflict_rolls_back_locked_transaction(test_env):
+    from app.services.dataset.mutations import review_dataset_item
+
+    app = test_env["app"]
+    [item_id] = await seed_dataset_items(test_env, "review_rb_ds", 1, status="in_review")
+    async with app.state.session_factory() as db:
+        item = await db.get(DatasetItem, item_id)
+        assert item is not None
+        ann = Annotation(
+            item_id=item.id,
+            version=1,
+            source="human",
+            author="alice_maint",
+            boxes=[{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}],
+            polygons=[],
+        )
+        db.add(ann)
+        await db.flush()
+        item.current_annotation_id = ann.id
+        item.annotation_version = 1
+        await db.commit()
+
+    async with app.state.session_factory() as db:
+        rollbacks = 0
+        real_rollback = db.rollback
+
+        async def _spy_rollback():
+            nonlocal rollbacks
+            rollbacks += 1
+            await real_rollback()
+
+        db.rollback = _spy_rollback  # type: ignore[method-assign]
+        code, payload = await review_dataset_item(
+            db,
+            item_id=item_id,
+            reviewer="alice_maint",
+            reviewer_tier="maintainer",
+            decision="approved",
+            expected_status="pending",
+        )
+        assert code == 409, payload
+        assert payload["error"] == "status_conflict"
+        assert rollbacks >= 1
+        assert not db.in_transaction()
+
+    # A successful review commits and must not roll back afterwards.
+    async with app.state.session_factory() as db:
+        rollbacks = 0
+        real_rollback = db.rollback
+
+        async def _spy_rollback_ok():
+            nonlocal rollbacks
+            rollbacks += 1
+            await real_rollback()
+
+        db.rollback = _spy_rollback_ok  # type: ignore[method-assign]
+        code, payload = await review_dataset_item(
+            db,
+            item_id=item_id,
+            reviewer="alice_maint",
+            reviewer_tier="maintainer",
+            decision="approved",
+            expected_status="in_review",
+        )
+        assert code == 200, payload
+        assert payload["item"]["status"] == "approved"
+        assert rollbacks == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_split_locked_conflict_rolls_back_and_success_commits(test_env):
+    from datetime import timedelta
+
+    from app.services.dataset.datasets import auto_split_dataset
+
+    app = test_env["app"]
+    [item_id] = await seed_dataset_items(test_env, "auto_split_rb_ds", 1)
+    async with app.state.session_factory() as db:
+        item = await db.get(DatasetItem, item_id)
+        assert item is not None
+        item.lock_owner = "someone_else"
+        item.lock_expires_at = utcnow() + timedelta(minutes=5)
+        await db.commit()
+
+    async with app.state.session_factory() as db:
+        rollbacks = 0
+        real_rollback = db.rollback
+
+        async def _spy_rollback():
+            nonlocal rollbacks
+            rollbacks += 1
+            await real_rollback()
+
+        db.rollback = _spy_rollback  # type: ignore[method-assign]
+        code, payload = await auto_split_dataset(
+            db,
+            dataset_id="auto_split_rb_ds",
+            actor="alice_maint",
+            actor_tier="maintainer",
+        )
+        assert code == 409, payload
+        assert payload["error"] == "items_locked"
+        assert rollbacks >= 1
+        assert not db.in_transaction()
+
+    # Clear the lock and verify success neither calls rollback nor fails.
+    async with app.state.session_factory() as db:
+        item = await db.get(DatasetItem, item_id)
+        assert item is not None
+        item.lock_owner = ""
+        item.lock_expires_at = None
+        await db.commit()
+
+    async with app.state.session_factory() as db:
+        rollbacks = 0
+        real_rollback = db.rollback
+
+        async def _spy_rollback_ok():
+            nonlocal rollbacks
+            rollbacks += 1
+            await real_rollback()
+
+        db.rollback = _spy_rollback_ok  # type: ignore[method-assign]
+        code, payload = await auto_split_dataset(
+            db,
+            dataset_id="auto_split_rb_ds",
+            actor="alice_maint",
+            actor_tier="maintainer",
+        )
+        assert code == 200, payload
+        assert payload["updated"] == 1
+        assert rollbacks == 0

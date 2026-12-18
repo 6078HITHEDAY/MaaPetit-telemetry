@@ -412,7 +412,7 @@ async def test_claim_next_rejects_unknown_or_protected_status_filter(test_env):
 async def test_claim_next_in_review_requires_annotation_review_permission(
     test_env, monkeypatch
 ):
-    import app.services.auth_identity as auth_identity
+    import app.services.auth.identity as auth_identity
     from app.db.models import DatasetItem
 
     client = test_env["client"]
@@ -467,3 +467,67 @@ async def test_claim_next_in_review_requires_annotation_review_permission(
     assert body["empty"] is False
     assert body["item"]["id"] == review_id
     assert body["item"]["status"] == "in_review"
+
+
+@pytest.mark.asyncio
+async def test_claim_next_strips_whitespace_body_status_before_fallback(test_env):
+    client = test_env["client"]
+    maintainer = cookies_for(test_env, "alice_maint", "maintainer")
+    _pending_id, review_id = await seed_dataset_items(
+        test_env,
+        "cn_ws_status_ds",
+        2,
+        statuses=["pending", "in_review"],
+    )
+
+    # A blank body status must fall back to the query-string status after
+    # stripping, not suppress it and widen the queue to claimable defaults.
+    res = await client.post(
+        "/api/datasets/cn_ws_status_ds/claim-next",
+        params={"status": "in_review"},
+        json={"client_session_id": "tab-ws", "status": "   "},
+        cookies=maintainer,
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["empty"] is False
+    assert body["item"]["id"] == review_id
+    assert body["item"]["status"] == "in_review"
+
+    # Whitespace around an invalid body status is stripped before whitelist
+    # validation instead of silently becoming an empty/default filter.
+    bad = await client.post(
+        "/api/datasets/cn_ws_status_ds/claim-next",
+        json={"client_session_id": "tab-ws-bad", "status": "  approved  "},
+        cookies=maintainer,
+    )
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["error"] == "invalid_status"
+
+
+@pytest.mark.asyncio
+async def test_query_dataset_items_statuses_filter_limits_claimable_queue(test_env):
+    from app.services.dataset.items import query_dataset_items
+
+    await seed_dataset_items(
+        test_env,
+        "items_statuses_ds",
+        4,
+        statuses=["pending", "in_review", "approved", "ai_draft"],
+    )
+    async with test_env["app"].state.session_factory() as db:
+        code, payload = await query_dataset_items(
+            db,
+            "items_statuses_ds",
+            statuses=("pending", "ai_draft"),
+            limit=20,
+        )
+        assert code == 200, payload
+        assert payload["total_matched"] == 2
+        assert [it["status"] for it in payload["items"]] == ["pending", "ai_draft"]
+
+        # Existing API behavior (`status=""` = all) stays unchanged when no
+        # explicit statuses set is supplied.
+        code, all_payload = await query_dataset_items(db, "items_statuses_ds", limit=20)
+        assert code == 200
+        assert all_payload["total_matched"] == 4

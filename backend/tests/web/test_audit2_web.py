@@ -202,18 +202,26 @@ async def test_inner_short_circuit_response_keeps_cors_headers():
                     sem.release()
 
 
-def test_heavy_endpoint_limit_matches_annotation_and_mcp_routes():
+def test_heavy_path_regex_matches_only_exports_and_bulk_aggregations():
     from app.main import _HEAVY_PATH_RE
 
+    for path in (
+        "/api/diff",
+        "/api/samples/export",
+        "/api/bundles/download",
+        "/api/admin/sync",
+        "/api/datasets/demo/export",
+        "/api/datasets/demo/auto-split",
+        "/api/datasets/demo/releases",
+        "/api/datasets/demo/releases/v1/download",
+    ):
+        assert _HEAVY_PATH_RE.match(path), path
     for path in (
         "/api/datasets/items/42/annotations",
         "/api/datasets/items/42/rollback",
         "/api/datasets/maapetit/preannotations/import",
         "/mcp",
         "/mcp/",
-    ):
-        assert _HEAVY_PATH_RE.match(path), path
-    for path in (
         "/api/datasets/maapetit/items",
         "/api/datasets/items/42",
         "/api/telemetry",
@@ -228,15 +236,15 @@ def test_heavy_post_only_routes_exempt_lightweight_get_forms():
     for path in (
         "/api/admin/sync",
         "/api/datasets/demo/releases",
-        "/api/datasets/items/42/annotations",
-        "/mcp",
-        "/mcp/",
     ):
         assert _HEAVY_POST_ONLY_RE.match(path), path
     for path in (
+        "/api/datasets/items/42/annotations",
         "/api/datasets/items/42/rollback",
         "/api/datasets/demo/preannotations/import",
         "/api/datasets/demo/export",
+        "/mcp",
+        "/mcp/",
         "/api/diff",
         "/health",
     ):
@@ -244,7 +252,7 @@ def test_heavy_post_only_routes_exempt_lightweight_get_forms():
 
 
 @pytest.mark.asyncio
-async def test_heavy_endpoint_limit_429s_annotation_rollback_preannotation_and_mcp():
+async def test_heavy_endpoint_limit_429s_exports_but_not_annotation_or_mcp_writes():
     from asgi_lifespan import LifespanManager
 
     from app.services.auth_service import SESSION_COOKIE, issue_session_token
@@ -263,26 +271,40 @@ async def test_heavy_endpoint_limit_429s_annotation_rollback_preannotation_and_m
                 acquired += 1
             try:
                 headers = {"Origin": DEV_ORIGIN, "Sec-Fetch-Site": "cross-site"}
+                for method, path in (
+                    ("GET", "/api/diff"),
+                    ("POST", "/api/datasets/demo/auto-split"),
+                    ("POST", "/api/datasets/demo/releases"),
+                    ("GET", "/api/datasets/demo/export"),
+                ):
+                    r = await client.request(
+                        method, path, json={} if method == "POST" else None,
+                        cookies=owner, headers=headers,
+                    )
+                    assert r.status_code == 429, (path, r.status_code, r.text)
+
+                # Annotation writes are governed by the raster semaphore, not
+                # the global export/aggregation semaphore.
                 for path in (
                     "/api/datasets/items/1/annotations",
                     "/api/datasets/items/1/rollback",
                     "/api/datasets/demo/preannotations/import",
                 ):
                     r = await client.post(path, json={}, cookies=owner, headers=headers)
-                    assert r.status_code == 429, (path, r.status_code, r.text)
-                r = await client.post(
+                    assert r.status_code != 429, (path, r.status_code, r.text)
+                mcp_post = await client.post(
                     "/mcp",
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                     headers=headers,
                 )
-                assert r.status_code == 429, r.text
+                assert mcp_post.status_code != 429, mcp_post.text
             finally:
                 for _ in range(acquired):
                     sem.release()
 
 
 @pytest.mark.asyncio
-async def test_heavy_endpoint_limit_exempts_lightweight_get_history_and_mcp_spa():
+async def test_heavy_endpoint_limit_exempts_lightweight_reads_history_and_mcp_spa():
     from asgi_lifespan import LifespanManager
 
     from app.services.auth_service import SESSION_COOKIE, issue_session_token
@@ -308,24 +330,71 @@ async def test_heavy_endpoint_limit_exempts_lightweight_get_history_and_mcp_spa(
                 spa = await client.get("/mcp")
                 assert spa.status_code != 429, spa.text
 
-                # Heavy POST forms on the same paths stay guarded.
+                # Genuine heavy endpoints stay guarded.
                 headers = {"Origin": DEV_ORIGIN, "Sec-Fetch-Site": "cross-site"}
-                for path in (
-                    "/api/datasets/items/1/annotations",
-                    "/api/datasets/items/1/rollback",
-                    "/api/datasets/demo/preannotations/import",
+                for method, path in (
+                    ("POST", "/api/datasets/demo/auto-split"),
+                    ("POST", "/api/datasets/demo/releases"),
+                    ("GET", "/api/datasets/demo/export"),
                 ):
-                    r = await client.post(path, json={}, cookies=owner, headers=headers)
+                    r = await client.request(
+                        method, path, json={} if method == "POST" else None,
+                        cookies=owner, headers=headers,
+                    )
                     assert r.status_code == 429, (path, r.status_code, r.text)
-                mcp_post = await client.post(
-                    "/mcp",
-                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                    headers=headers,
-                )
-                assert mcp_post.status_code == 429, mcp_post.text
             finally:
                 for _ in range(acquired):
                     sem.release()
+
+
+@pytest.mark.asyncio
+async def test_heavy_limit_does_not_reject_mcp_calls_or_yolo_saves(test_env):
+    from tests.helpers import seed_dataset_items
+
+    client = test_env["client"]
+    app = test_env["app"]
+    maintainer = test_env["cookie_for"]("alice_maint", "maintainer")
+    tok = (
+        await client.post(
+            "/api/mcp/tokens",
+            json={"label": "heavy-light", "allow_annotate": True},
+            cookies=maintainer,
+        )
+    ).json()["token"]["token"]
+    [item_id] = await seed_dataset_items(test_env, "heavy_yolo_ds", 1, task_type="yolo")
+
+    sem = app.state.heavy_sem
+    acquired = 0
+    while not sem.locked() and acquired < 32:
+        await sem.acquire()
+        acquired += 1
+    try:
+        for method in ("initialize", "tools/list"):
+            r = await client.post(
+                "/mcp",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {}},
+            )
+            assert r.status_code == 200, (method, r.text)
+            assert "result" in r.json(), r.text
+
+        r_yolo = await client.post(
+            f"/api/datasets/items/{item_id}/annotations",
+            json={
+                "boxes": [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}],
+                "as_draft": True,
+            },
+            cookies=maintainer,
+        )
+        assert r_yolo.status_code == 200, r_yolo.text
+        assert r_yolo.json()["ok"] is True
+
+        # The semaphore was genuinely saturated: exports/aggregations still 429.
+        r_diff = await client.get("/api/diff", cookies=maintainer)
+        assert r_diff.status_code == 429, r_diff.text
+    finally:
+        for _ in range(acquired):
+            sem.release()
 
 
 # --------------------------------------------------------------------------- #

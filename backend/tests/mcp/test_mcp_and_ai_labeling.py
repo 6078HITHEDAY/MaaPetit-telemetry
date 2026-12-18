@@ -466,8 +466,15 @@ async def test_labeling_next_batch_status_whitelist_and_review_permission(test_e
     await seed_dataset_items(
         test_env,
         "mcp_status_ds",
-        2,
-        statuses=["pending", "in_review"],
+        6,
+        statuses=[
+            "pending",
+            "in_review",
+            "approved",
+            "rejected",
+            "ai_draft",
+            "annotating",
+        ],
         task_type="yolo",
         classes=[{"id": 0, "name": "fish", "label": "鱼影"}],
     )
@@ -515,12 +522,16 @@ async def test_labeling_next_batch_status_whitelist_and_review_permission(test_e
             {"dataset_id": "mcp_status_ds", "status": good}
         )
         assert is_err is False, (good, data)
-        if good == "pending":
-            assert [it["status"] for it in data["items"]] == ["pending"]
-        elif good == "in_review":
+        if good == "in_review":
             assert [it["status"] for it in data["items"]] == ["in_review"]
         elif good in ("", "all"):
-            assert {it["status"] for it in data["items"]} == {"pending", "in_review"}
+            # Empty/`all` stays on the historical claimable set: it never
+            # exposes review/approved queues and cannot bypass status policy.
+            statuses = {it["status"] for it in data["items"]}
+            assert statuses == {"pending", "rejected", "ai_draft", "annotating"}
+            assert "in_review" not in statuses and "approved" not in statuses
+        else:
+            assert [it["status"] for it in data["items"]] == [good]
 
     # A caller without annotation_review may not view the in_review queue.
     user = {
@@ -542,7 +553,23 @@ async def test_labeling_next_batch_status_whitelist_and_review_permission(test_e
             eff_scopes={"dataset:read"},
             policy={"global_write_enabled": True},
         )
-    assert ok is False
-    assert payload["error"] == "missing_permission:annotation_review"
-    assert payload["required_permission"] == "annotation_review"
+        assert ok is False
+        assert payload["error"] == "missing_permission:annotation_review"
+        assert payload["required_permission"] == "annotation_review"
+
+        # `all`/empty must not leak in_review or approved either.
+        all_ok, all_payload = await _execute_tool(
+            db=db,
+            settings=settings,
+            user=user,
+            name="labeling_next_batch",
+            args={"dataset_id": "mcp_status_ds", "status": "all"},
+            http_client=None,
+            eff_scopes={"dataset:read"},
+            policy={"global_write_enabled": True},
+        )
+    assert all_ok is True
+    statuses = {it["status"] for it in all_payload["items"]}
+    assert statuses == {"pending", "rejected", "ai_draft", "annotating"}
+    assert "in_review" not in statuses and "approved" not in statuses
 

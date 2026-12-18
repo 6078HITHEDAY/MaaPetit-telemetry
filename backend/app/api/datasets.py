@@ -360,9 +360,8 @@ async def api_dataset_claim_next(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
-    effective_status = str(
-        body.status if body and body.status else status_filter
-    ).strip()
+    body_status = str(body.status or "").strip() if body is not None else ""
+    effective_status = body_status or str(status_filter or "").strip()
     if effective_status == "in_review" and not user.get("permissions", {}).get(
         "annotation_review"
     ):

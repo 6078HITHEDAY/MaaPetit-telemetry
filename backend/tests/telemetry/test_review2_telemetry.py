@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.db.models import TelemetryEvent, TelemetryIngestCheckpoint
-from app.services import telemetry_ingest as telemetry_ingest_module
+from app.services.telemetry import ingest as telemetry_ingest_module
 from app.services import telemetry_service as ts
 
 
@@ -98,7 +98,7 @@ def test_persist_salt_warns_and_falls_back_when_unwritable(test_env, monkeypatch
         raise OSError("disk full")
 
     monkeypatch.setattr(telemetry_ingest_module, "_write_salt_atomic", _boom)
-    with caplog.at_level("WARNING", logger="app.services.telemetry_ingest"):
+    with caplog.at_level("WARNING", logger="app.services.telemetry.ingest"):
         salt = ts._persist_anon_client_salt(settings)
 
     assert salt == ts._ANON_CLIENT_SALT

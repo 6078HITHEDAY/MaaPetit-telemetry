@@ -19,6 +19,7 @@ import httpx
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import admin, auth, curation, datasets, diagnostics, mcp_routes, telemetry
+from app.core.concurrency import bind_raster_semaphore
 from app.core.config import Settings, get_settings
 from app.core.security import CSRF_HEADER, csrf_rejection_reason, safe_resolve_under
 from app.db.base import Base
@@ -37,13 +38,13 @@ SECURITY_HEADERS: dict[str, str] = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
 
-# Endpoints that build archives / run heavy aggregations/rasterization and must not run
-# unbounded. Annotation submit/rollback and batch preannotation import rasterize masks;
-# `/mcp` can invoke the same submit path via `labeling_submit`.
+# Endpoints that build archives or run bulk aggregations and must not run
+# unbounded. Annotation/MCP writes are not blanket-guarded here: YOLO saves and
+# lightweight JSON-RPC calls stay fast, while segmentation mask rasterization
+# takes a dedicated in-process semaphore inside the mutation service.
 _HEAVY_PATH_RE = re.compile(
     r"^(?:"
-    r"/mcp/?$"
-    r"|/api/(?:"
+    r"/api/(?:"
     r"diff"
     r"|samples/export"
     r"|bundles/download"
@@ -53,24 +54,14 @@ _HEAVY_PATH_RE = re.compile(
     r"|datasets/[^/]+/auto-split"
     r"|datasets/[^/]+/releases"
     r"|datasets/[^/]+/releases/[^/]+/download"
-    r"|datasets/items/[^/]+/annotations"
-    r"|datasets/items/[^/]+/rollback"
-    r"|datasets/[^/]+/preannotations/import"
     r")/?$"
     r")"
 )
 
-# These paths have a lightweight GET form (status/list/history or the SPA
-# fallback) alongside a heavy POST form (run sync / create release / submit
-# annotation / MCP tool call): only the POST is semaphore-guarded. Rollback and
-# preannotation import have no lightweight GET form, so they stay guarded on
-# every method.
+# These paths have a lightweight GET form (status/list/history) alongside a
+# heavy POST form (run sync / create release): only the POST is semaphore-guarded.
 _HEAVY_POST_ONLY_RE = re.compile(
-    r"^(?:"
-    r"/api/(?:admin/sync|datasets/[^/]+/releases)"
-    r"|/api/datasets/items/[^/]+/annotations"
-    r"|/mcp"
-    r")/?$"
+    r"^(?:/api/(?:admin/sync|datasets/[^/]+/releases))/?$"
 )
 
 # JSON-RPC MCP transport: authenticated by a Bearer token (no ambient cookie authority),
@@ -299,21 +290,35 @@ class CsrfGuardMiddleware:
 
 
 class HeavyEndpointLimitMiddleware:
-    """Bound how many archive/aggregation requests run at once in this process."""
+    """Bound archive/aggregation concurrency and expose the raster semaphore."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = getattr(scope.get("app"), "state", None)
+        raster_sem: asyncio.Semaphore | None = getattr(state, "raster_sem", None)
+        with bind_raster_semaphore(raster_sem):
+            await self._dispatch(scope, receive, send, state)
+
+    async def _dispatch(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        state: Any,
+    ) -> None:
         path = str(scope.get("path") or "")
-        if scope["type"] != "http" or not _HEAVY_PATH_RE.match(path):
+        if not _HEAVY_PATH_RE.match(path):
             await self.app(scope, receive, send)
             return
         method = str(scope.get("method") or "").upper()
         if method != "POST" and _HEAVY_POST_ONLY_RE.match(path):
             await self.app(scope, receive, send)
             return
-        state = getattr(scope.get("app"), "state", None)
         sem: asyncio.Semaphore | None = getattr(state, "heavy_sem", None)
         if sem is None:
             await self.app(scope, receive, send)
@@ -348,6 +353,7 @@ def create_app(
         app.state.session_factory = session_factory
         app.state.settings = cfg
         app.state.heavy_sem = asyncio.Semaphore(_heavy_concurrency_limit(cfg))
+        app.state.raster_sem = asyncio.Semaphore(_heavy_concurrency_limit(cfg))
 
         # One shared upstream client for GitHub / GlitchTip / Feedback instead of a new
         # connection pool per request (tests inject their own mock transport client).

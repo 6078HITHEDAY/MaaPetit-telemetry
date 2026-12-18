@@ -15,7 +15,7 @@ from app.db.base import utcnow
 from app.db.models import OfficialRelease, TelemetryEvent
 from app.services.github_service import normalize_version
 from app.services.panel_service import build_dynamic_panels
-from app.services.telemetry_buckets import (
+from app.services.telemetry.buckets import (
     _accumulate_fishing_bucket,
     _accumulate_tree_bucket,
     _finalize_fishing_bucket,
@@ -24,7 +24,7 @@ from app.services.telemetry_buckets import (
     _new_fishing_bucket,
     _new_tree_bucket,
 )
-from app.services.telemetry_common import (
+from app.services.telemetry.common import (
     ASSIST_MODULE_LABELS,
     ASSIST_TRIGGER_LABELS,
     FISHING_ACTION_TO_MODE,

@@ -28,11 +28,13 @@ from app.services.bundles_service import BundlesService
 from app.services.dataset.datasets import list_datasets
 from app.services.dataset.items import query_dataset_items
 from app.services.dataset.leases import (
+    CLAIMABLE_STATUSES,
     EXPLICIT_STATUS_FILTERS,
     claim_dataset_item,
     release_dataset_item,
 )
 from app.services.dataset.mutations import submit_annotation
+from app.services.dataset_common import INT32_MAX
 from app.services.dataset_curation import (
     find_sample_duplicates,
     promote_samples_to_dataset,
@@ -455,6 +457,7 @@ async def _execute_tool(
             ds_id,
             split=str(args.get("split") or ""),
             status=status_filter,
+            statuses=CLAIMABLE_STATUSES if not status_filter else None,
             limit=want_limit,
             actor=login,
             available_only=True,
@@ -479,7 +482,12 @@ async def _execute_tool(
         item_ids: list[int] = []
         for raw_id in raw_ids[:30]:
             iid_val, iid_ok = _coerce_int(raw_id)
-            if not iid_ok or iid_val is None or iid_val <= 0:
+            if (
+                not iid_ok
+                or iid_val is None
+                or iid_val <= 0
+                or iid_val > INT32_MAX
+            ):
                 return False, {"error": "invalid_item_id", "value": str(raw_id)[:32]}
             item_ids.append(iid_val)
         if action not in ("claim", "release") or not item_ids:
@@ -537,7 +545,7 @@ async def _execute_tool(
             if not isinstance(entry, dict):
                 continue
             iid_val, iid_ok = _coerce_int(entry.get("item_id"))
-            if iid_ok and iid_val is not None and iid_val > 0:
+            if iid_ok and iid_val is not None and 0 < iid_val <= INT32_MAX:
                 requested_ids.append(iid_val)
         # Only preload lightweight `(id, dataset_id)` pairs for whitelist checks.
         # Do NOT preload ORM DatasetItem entities: with `expire_on_commit=False`
@@ -559,7 +567,12 @@ async def _execute_tool(
             if not isinstance(entry, dict):
                 continue
             iid_val, iid_ok = _coerce_int(entry.get("item_id"))
-            if not iid_ok or iid_val is None or iid_val <= 0:
+            if (
+                not iid_ok
+                or iid_val is None
+                or iid_val <= 0
+                or iid_val > INT32_MAX
+            ):
                 results.append({"item_id": 0, "ok": False, "error": "invalid_item_id"})
                 continue
             iid = iid_val

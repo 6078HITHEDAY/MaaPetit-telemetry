@@ -1,10 +1,10 @@
 """PostgreSQL-backed Telemetry ingestion and aggregation service (facade).
 
-The implementation is split by concern:
-- ``telemetry_common``: shared constants, parsing, sanitization helpers
-- ``telemetry_ingest``: incremental JSONL ingestion and anonymous-client salt
-- ``telemetry_buckets``: fishing/tree specialized bucket accumulators
-- ``telemetry_dashboard``: dashboard aggregation, release diff, failure queries
+The implementation is split by concern under ``app.services.telemetry``:
+- ``telemetry.common``: shared constants, parsing, sanitization helpers
+- ``telemetry.ingest``: incremental JSONL ingestion and anonymous-client salt
+- ``telemetry.buckets``: fishing/tree specialized bucket accumulators
+- ``telemetry.dashboard``: dashboard aggregation, release diff, failure queries
 
 This module keeps the historical public/private exports stable for API routes,
 MCP handlers, scripts, and tests.
@@ -23,7 +23,7 @@ from app.db.base import utcnow
 from app.db.models import OfficialRelease, TelemetryEvent
 from app.services.github_service import normalize_version
 from app.services.panel_service import load_effective_catalog
-from app.services.telemetry_buckets import (
+from app.services.telemetry.buckets import (
     _accumulate_fishing_bucket,
     _accumulate_tree_bucket,
     _finalize_fishing_bucket,
@@ -32,7 +32,7 @@ from app.services.telemetry_buckets import (
     _new_fishing_bucket,
     _new_tree_bucket,
 )
-from app.services.telemetry_common import (
+from app.services.telemetry.common import (
     ACTION_META,
     ASSIST_MODULE_LABELS,
     ASSIST_TRIGGER_LABELS,
@@ -56,13 +56,13 @@ from app.services.telemetry_common import (
     action_meta,
     parse_semver_key,
 )
-from app.services.telemetry_dashboard import (
+from app.services.telemetry.dashboard import (
     _load_official_versions,
     build_dashboard_from_loaded,
     filter_dashboard_for_tier,
     get_recent_failures,
 )
-from app.services.telemetry_ingest import (
+from app.services.telemetry.ingest import (
     _ANON_CLIENT_SALT,
     _ANON_SALT_CACHE,
     _INGEST_CHUNK,

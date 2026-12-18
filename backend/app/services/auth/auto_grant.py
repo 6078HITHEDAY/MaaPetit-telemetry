@@ -19,13 +19,13 @@ from app.db.models import (
     GitHubCandidate,
     User,
 )
-from app.services.auth_core import (
+from app.services.auth.core import (
     CANDIDATE_REFRESH_SECONDS,
     _identity_for_login,
     _is_stale,
     record_audit,
 )
-from app.services.auth_identity import resolve_user_access
+from app.services.auth.identity import resolve_user_access
 from app.services.github_service import GitHubService
 
 logger = logging.getLogger(__name__)

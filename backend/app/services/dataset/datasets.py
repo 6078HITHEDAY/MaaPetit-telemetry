@@ -467,60 +467,76 @@ async def auto_split_dataset(
         # slip a submission in mid-rebalance nor deadlock with this transaction.
         stmt = stmt.with_for_update()
     items = list((await db.execute(stmt)).scalars().all())
-    if not items:
-        return 400, {"ok": False, "error": "no_items_to_split"}
+    row_locks_held = bool(items)
+    committed = False
+    try:
+        if not items:
+            return 400, {"ok": False, "error": "no_items_to_split"}
 
-    now = utcnow()
-    locked = [it for it in items if _check_lock_conflict(it, now, actor, "")[0]]
-    if locked:
-        return 409, {
-            "ok": False,
-            "error": "items_locked",
-            "locked_item_ids": [it.id for it in locked[:20]],
-            "locked_count": len(locked),
-            "hint": "Release the annotation locks (or force-unlock as Owner) before auto-splitting.",
+        now = utcnow()
+        locked_items = [
+            it for it in items if _check_lock_conflict(it, now, actor, "")[0]
+        ]
+        if locked_items:
+            return 409, {
+                "ok": False,
+                "error": "items_locked",
+                "locked_item_ids": [it.id for it in locked_items[:20]],
+                "locked_count": len(locked_items),
+                "hint": "Release the annotation locks (or force-unlock as Owner) before auto-splitting.",
+            }
+
+        rng = random.Random(int(seed))
+        rng.shuffle(items)
+        n = len(items)
+        n_test = round(n * test_ratio / 100) if test_ratio > 0 else 0
+        n_val = round(n * val_ratio / 100) if val_ratio > 0 else 0
+        if n_test + n_val > n:
+            n_test = min(n_test, n)
+            n_val = max(0, n - n_test)
+        n_train = n - n_val - n_test
+
+        for idx, it in enumerate(items):
+            if idx < n_train:
+                it.split = "train"
+            elif idx < n_train + n_val:
+                it.split = "val"
+            else:
+                it.split = "test"
+
+        await record_audit(
+            db,
+            actor=actor,
+            actor_tier=actor_tier,
+            category="dataset",
+            action="auto_split_dataset",
+            target=ds.id,
+            detail={
+                "ratios": [train_ratio, val_ratio, test_ratio],
+                "seed": seed,
+                "total": n,
+            },
+        )
+        await db.commit()
+        committed = True
+
+        all_rows = (
+            (
+                await db.execute(
+                    select(DatasetItem).where(DatasetItem.dataset_id == ds.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return 200, {
+            "ok": True,
+            "updated": n,
+            "split_counts": dict(Counter(r.split for r in all_rows)),
         }
-
-    rng = random.Random(int(seed))
-    rng.shuffle(items)
-    n = len(items)
-    n_test = round(n * test_ratio / 100) if test_ratio > 0 else 0
-    n_val = round(n * val_ratio / 100) if val_ratio > 0 else 0
-    if n_test + n_val > n:
-        n_test = min(n_test, n)
-        n_val = max(0, n - n_test)
-    n_train = n - n_val - n_test
-
-    for idx, it in enumerate(items):
-        if idx < n_train:
-            it.split = "train"
-        elif idx < n_train + n_val:
-            it.split = "val"
-        else:
-            it.split = "test"
-
-    await record_audit(
-        db,
-        actor=actor,
-        actor_tier=actor_tier,
-        category="dataset",
-        action="auto_split_dataset",
-        target=ds.id,
-        detail={
-            "ratios": [train_ratio, val_ratio, test_ratio],
-            "seed": seed,
-            "total": n,
-        },
-    )
-    await db.commit()
-
-    all_rows = (
-        (await db.execute(select(DatasetItem).where(DatasetItem.dataset_id == ds.id)))
-        .scalars()
-        .all()
-    )
-    return 200, {
-        "ok": True,
-        "updated": n,
-        "split_counts": dict(Counter(r.split for r in all_rows)),
-    }
+    finally:
+        if row_locks_held and not committed:
+            try:
+                await db.rollback()
+            except Exception:
+                pass

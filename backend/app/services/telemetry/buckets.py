@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from app.services.telemetry_common import _median, _safe_float, _safe_int
+from app.services.telemetry.common import _median, _safe_float, _safe_int
 
 
 def _new_fishing_bucket() -> dict[str, Any]:

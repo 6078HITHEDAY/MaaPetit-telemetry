@@ -448,3 +448,133 @@ async def test_rollback_rejects_deleted_class_ids_in_boxes_and_polygons(test_env
     assert r_rb_yolo.status_code == 400, r_rb_yolo.text
     assert r_rb_yolo.json()["error"].startswith("invalid_annotation:")
     assert "unknown class id" in r_rb_yolo.json()["error"]
+
+
+@pytest.mark.asyncio
+async def test_rollback_rerasterizes_when_item_dimensions_change_before_lock(
+    test_env, monkeypatch
+):
+    from app.services.dataset import mutations as mutations_module
+
+    client = test_env["client"]
+    settings = test_env["settings"]
+    maintainer = cookies_for(test_env, MAINTAINER_LOGIN, "maintainer")
+    [item_id] = await seed_dataset_items(
+        test_env, "rollback_dim_change_ds", 1, task_type="seg", classes=SEG_CLASSES
+    )
+    r_v1 = await client.post(
+        f"/api/datasets/items/{item_id}/annotations",
+        json={"polygons": POLYGON_1, "as_draft": True},
+        cookies=maintainer,
+    )
+    assert r_v1.status_code == 200, r_v1.text
+
+    real_lock = mutations_module._lock_item_row
+
+    async def _resize_before_lock(db, target_id):
+        await db.execute(
+            update(DatasetItem)
+            .where(DatasetItem.id == target_id)
+            .values(width=100, height=80)
+        )
+        return await real_lock(db, target_id)
+
+    monkeypatch.setattr(mutations_module, "_lock_item_row", _resize_before_lock)
+    async with test_env["app"].state.session_factory() as db:
+        code, payload = await rollback_annotation(
+            db,
+            settings,
+            item_id=item_id,
+            target_version=1,
+            actor=MAINTAINER_LOGIN,
+            actor_tier="maintainer",
+        )
+    assert code == 200, payload
+    mask_token = payload["item"]["mask_token"]
+    assert mask_token
+    mask = await client.get(f"/api/datasets/file/{mask_token}", cookies=maintainer)
+    assert mask.status_code == 200, mask.text
+    with Image.open(io.BytesIO(mask.content)) as img:
+        assert img.size == (100, 80)
+
+
+@pytest.mark.asyncio
+async def test_seg_rasterization_waits_on_raster_semaphore_without_blocking_yolo(test_env):
+    import asyncio
+
+    app = test_env["app"]
+    client = test_env["client"]
+    maintainer = cookies_for(test_env, MAINTAINER_LOGIN, "maintainer")
+    [seg_id] = await seed_dataset_items(
+        test_env, "seg_raster_sem_ds", 1, task_type="seg", classes=SEG_CLASSES
+    )
+    [yolo_id] = await seed_dataset_items(
+        test_env, "yolo_raster_sem_ds", 1, task_type="yolo"
+    )
+    raster_sem = app.state.raster_sem
+    acquired = 0
+    while not raster_sem.locked() and acquired < 16:
+        await raster_sem.acquire()
+        acquired += 1
+    try:
+        # YOLO box saves never touch the segmentation rasterization limiter.
+        r_yolo = await client.post(
+            f"/api/datasets/items/{yolo_id}/annotations",
+            json={
+                "boxes": [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}],
+                "as_draft": True,
+            },
+            cookies=maintainer,
+        )
+        assert r_yolo.status_code == 200, r_yolo.text
+
+        seg_task = asyncio.create_task(
+            client.post(
+                f"/api/datasets/items/{seg_id}/annotations",
+                json={"polygons": POLYGON_1, "as_draft": True},
+                cookies=maintainer,
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert not seg_task.done(), "seg rasterization must wait for the raster slot"
+        for _ in range(acquired):
+            raster_sem.release()
+        acquired = 0
+        r_seg = await asyncio.wait_for(seg_task, timeout=5)
+        assert r_seg.status_code == 200, r_seg.text
+    finally:
+        for _ in range(acquired):
+            raster_sem.release()
+
+
+@pytest.mark.asyncio
+async def test_raster_slot_bounds_concurrent_entries():
+    import asyncio
+
+    from app.core.concurrency import raster_slot
+
+    active = 0
+    peak = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def worker(is_first: bool) -> None:
+        nonlocal active, peak
+        async with raster_slot(1):
+            active += 1
+            peak = max(peak, active)
+            entered.set()
+            if is_first:
+                await release.wait()
+            await asyncio.sleep(0.01)
+            active -= 1
+
+    first = asyncio.create_task(worker(True))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    second = asyncio.create_task(worker(False))
+    await asyncio.sleep(0.03)
+    assert peak == 1
+    assert not second.done()
+    release.set()
+    await asyncio.gather(first, second)
+    assert peak == 1

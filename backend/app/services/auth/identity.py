@@ -23,7 +23,7 @@ from app.core.security import (
 )
 from app.db.base import utcnow
 from app.db.models import AccessRoster, BlockedUser, User
-from app.services.auth_core import (
+from app.services.auth.core import (
     DOWNLOAD_SIG_TTL_SECONDS,
     SESSION_TTL_SECONDS,
     _find_identity_row,

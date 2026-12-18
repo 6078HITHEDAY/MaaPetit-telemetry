@@ -93,6 +93,7 @@ async def query_dataset_items(
     *,
     split: str = "",
     status: str = "",
+    statuses: tuple[str, ...] | list[str] | None = None,
     q: str = "",
     offset: int = 0,
     limit: int = 24,
@@ -127,7 +128,13 @@ async def query_dataset_items(
     conds = list(base_conds)
     if split and split != "all":
         conds.append(DatasetItem.split == split)
-    if status and status != "all":
+    if statuses:
+        clean_statuses = tuple(
+            str(st).strip() for st in statuses if str(st).strip()
+        )
+        if clean_statuses:
+            conds.append(DatasetItem.status.in_(clean_statuses))
+    elif status and status != "all":
         conds.append(DatasetItem.status == status)
     if q:
         ql = q.strip().lower()

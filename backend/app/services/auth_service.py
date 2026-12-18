@@ -1,15 +1,15 @@
 """Compatibility facade for the auth service split.
 
-The implementation is organized by responsibility into sibling modules:
+The implementation is organized by responsibility under ``app.services.auth``:
 
-* ``auth_core``       -- shared constants, audit helper, identity resolution,
-                         token ownership/revocation filters, and ledger sync.
-* ``auth_identity``   -- GitHub identity/session context and signed downloads.
-* ``auth_auto_grant`` -- repo access policy, candidate import, and auto-onboarding.
-* ``auth_rbac``       -- roster mutations and the admin roster snapshot.
-* ``auth_mcp``        -- MCP token policy, issue/update/rotate/revoke/verify.
-* ``auth_requests``   -- access tier upgrade requests and review.
-* ``auth_deps``       -- FastAPI authentication dependencies.
+* ``auth.core``       -- shared constants, audit helper, identity resolution,
+                        token ownership/revocation filters, and ledger sync.
+* ``auth.identity``   -- GitHub identity/session context and signed downloads.
+* ``auth.auto_grant`` -- repo access policy, candidate import, and auto-onboarding.
+* ``auth.rbac``       -- roster mutations and the admin roster snapshot.
+* ``auth.mcp``        -- MCP token policy, issue/update/rotate/revoke/verify.
+* ``auth.requests``   -- access tier upgrade requests and review.
+* ``auth.deps``       -- FastAPI authentication dependencies.
 
 Existing imports from ``app.services.auth_service`` keep working through these
 re-exports.
@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import logging
 
-from app.services.auth_auto_grant import (
+from app.services.auth.auto_grant import (
     _candidate_tier_and_note,
     auto_grant_repo_developer_if_eligible,
     get_repo_access_policy,
     import_candidates_recommended,
     update_repo_access_policy,
 )
-from app.services.auth_core import (
+from app.services.auth.core import (
     CANDIDATE_REFRESH_SECONDS,
     DEFAULT_MCP_POLICY,
     DOWNLOAD_SIG_TTL_SECONDS,
@@ -48,7 +48,7 @@ from app.services.auth_core import (
     record_audit,
     sync_identity_columns,
 )
-from app.services.auth_deps import (
+from app.services.auth.deps import (
     _dev_bypass_login,
     get_current_user,
     get_mcp_user,
@@ -56,7 +56,7 @@ from app.services.auth_deps import (
     require_permission,
     require_tier,
 )
-from app.services.auth_identity import (
+from app.services.auth.identity import (
     GitHubIdentityConflictError,
     build_user_context,
     issue_download_sig,
@@ -65,7 +65,7 @@ from app.services.auth_identity import (
     upsert_github_user,
     verify_download_sig,
 )
-from app.services.auth_mcp import (
+from app.services.auth.mcp import (
     _clean_allowed_datasets,
     _token_dict,
     _token_status,
@@ -79,11 +79,11 @@ from app.services.auth_mcp import (
     update_mcp_token,
     verify_mcp_bearer_token,
 )
-from app.services.auth_rbac import (
+from app.services.auth.rbac import (
     get_roster_snapshot,
     mutate_roster,
 )
-from app.services.auth_requests import (
+from app.services.auth.requests import (
     _req_dict,
     create_access_request,
     list_access_requests,
