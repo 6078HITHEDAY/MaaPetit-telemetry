@@ -18,25 +18,31 @@ from app.core.security import safe_resolve_under
 from app.db.models import Dataset, DatasetItem, DatasetRelease
 from app.db.session import get_db
 from app.services.auth_service import record_audit, require_permission
-from app.services.dataset_service import (
+from app.services.dataset.datasets import (
     auto_split_dataset,
     batch_update_dataset_items,
-    build_dataset_release,
+    create_dataset,
+    list_datasets,
+    update_dataset_classes,
+)
+from app.services.dataset.items import query_dataset_items, resolve_dataset_file
+from app.services.dataset.leases import (
     claim_dataset_item,
     claim_next_dataset_item,
-    create_dataset,
-    delete_dataset_release,
-    export_dataset_adhoc,
-    get_annotation_history,
-    list_all_releases,
-    list_datasets,
-    query_dataset_items,
     release_dataset_item,
-    resolve_dataset_file,
+)
+from app.services.dataset.mutations import (
+    get_annotation_history,
     review_dataset_item,
     rollback_annotation,
     submit_annotation,
-    update_dataset_classes,
+)
+from app.services.dataset_common import is_valid_int32_id
+from app.services.dataset_export import (
+    build_dataset_release,
+    delete_dataset_release,
+    export_dataset_adhoc,
+    list_all_releases,
 )
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -66,6 +72,8 @@ class ReviewBody(BaseModel):
     decision: str  # approved | rejected
     note: str = ""
     client_session_id: str = ""
+    base_version: int | None = None
+    expected_status: str | None = None
 
 
 class RollbackBody(BaseModel):
@@ -113,6 +121,8 @@ class ReleaseBody2(BaseModel):
 class ClaimNextBody(BaseModel):
     client_session_id: str = ""
     exclude_item_id: int | None = None
+    status: str = ""
+    after_id: int | None = None
 
 
 class PreannotationItem(BaseModel):
@@ -174,7 +184,7 @@ async def api_datasets_file(
 @router.get("/download")
 async def api_datasets_download_legacy(
     id: str = Query(...),
-    user: dict[str, Any] = Depends(require_permission("datasets")),
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
@@ -206,7 +216,7 @@ async def api_datasets_download_legacy(
 @router.get("/releases")
 async def api_all_dataset_releases(
     dataset_id: str = Query(""),
-    user: dict[str, Any] = Depends(require_permission("datasets")),
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rows = await list_all_releases(db, dataset_id=dataset_id)
@@ -239,6 +249,9 @@ async def api_datasets_items(
     q: str = Query(""),
     offset: int = Query(0, ge=0),
     limit: int = Query(24, ge=1, le=120),
+    available_only: bool = Query(False),
+    client_session_id: str = Query(""),
+    locate_item_id: int | None = Query(None),
     user: dict[str, Any] = Depends(require_permission("datasets")),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
@@ -250,6 +263,10 @@ async def api_datasets_items(
         q=q,
         offset=offset,
         limit=limit,
+        actor=user["login"],
+        available_only=available_only,
+        client_session_id=client_session_id,
+        locate_item_id=locate_item_id,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -308,7 +325,7 @@ async def api_dataset_adhoc_export(
     format: str = Query("standard"),
     statuses: str = Query("approved"),
     splits: str = Query(""),
-    user: dict[str, Any] = Depends(require_permission("datasets")),
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
@@ -338,10 +355,25 @@ async def api_dataset_adhoc_export(
 async def api_dataset_claim_next(
     dataset_id: str,
     body: ClaimNextBody | None = Body(default=None),
+    status_filter: str = Query("", alias="status"),
+    after_id_query: int | None = Query(None, alias="after_id"),
     user: dict[str, Any] = Depends(require_permission("annotate")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    body_status = str(body.status or "").strip() if body is not None else ""
+    effective_status = body_status or str(status_filter or "").strip()
+    if effective_status == "in_review" and not user.get("permissions", {}).get(
+        "annotation_review"
+    ):
+        raise HTTPException(
+            status_code=403, detail="missing_permission:annotation_review"
+        )
+    effective_after_id = (
+        body.after_id
+        if body and body.after_id is not None
+        else after_id_query
+    )
     code, payload = await claim_next_dataset_item(
         db,
         settings,
@@ -349,6 +381,8 @@ async def api_dataset_claim_next(
         actor=user["login"],
         session_id=body.client_session_id if body else "",
         exclude_item_id=body.exclude_item_id if body else None,
+        status=effective_status,
+        after_id=effective_after_id,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -399,6 +433,7 @@ async def api_item_submit_annotation(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    can_review = bool(user.get("permissions", {}).get("annotation_review"))
     code, payload = await submit_annotation(
         db,
         settings,
@@ -410,7 +445,7 @@ async def api_item_submit_annotation(
         polygons=body.polygons,
         note=body.note,
         as_draft=body.as_draft,
-        auto_approve=body.auto_approve,
+        auto_approve=bool(body.auto_approve and can_review),
         base_version=body.base_version,
         session_id=body.client_session_id,
         keep_lock=body.keep_lock,
@@ -464,6 +499,8 @@ async def api_item_review(
         decision=body.decision,
         note=body.note,
         session_id=body.client_session_id,
+        base_version=body.base_version,
+        expected_status=body.expected_status,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -472,7 +509,7 @@ async def api_item_review(
 async def api_import_preannotations(
     dataset_id: str,
     body: PreannotationImportBody,
-    user: dict[str, Any] = Depends(require_permission("annotate")),
+    user: dict[str, Any] = Depends(require_permission("dataset_manage")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
@@ -482,19 +519,20 @@ async def api_import_preannotations(
 
     # Every entry must belong to the dataset named in the path — otherwise this
     # endpoint would let a caller write annotations into any other dataset (IDOR).
-    requested_ids = sorted({int(e.item_id) for e in body.items if int(e.item_id) > 0})
+    valid_int32_ids = sorted({int(e.item_id) for e in body.items if is_valid_int32_id(e.item_id)})
+    invalid_ids = sorted({int(e.item_id) for e in body.items if not is_valid_int32_id(e.item_id)})
     owned_ids: set[int] = set()
-    if requested_ids:
+    if valid_int32_ids:
         rows = (
             await db.execute(
                 select(DatasetItem.id).where(
                     DatasetItem.dataset_id == ds.id,
-                    DatasetItem.id.in_(requested_ids),
+                    DatasetItem.id.in_(valid_int32_ids),
                 )
             )
         ).all()
         owned_ids = {int(r[0]) for r in rows}
-    foreign_ids = [i for i in requested_ids if i not in owned_ids]
+    foreign_ids = invalid_ids + [i for i in valid_int32_ids if i not in owned_ids]
     if foreign_ids:
         return JSONResponse(
             status_code=404,
@@ -531,6 +569,9 @@ async def api_import_preannotations(
         if code == 200:
             saved += 1
         else:
+            # A failed entry may have returned while still holding a row lock
+            # from the shared batch session; release it before the next item.
+            await db.rollback()
             errors.append({"item_id": entry.item_id, "error": res.get("error")})
     return JSONResponse(status_code=200, content={"ok": True, "saved": saved, "errors": errors})
 
@@ -538,7 +579,7 @@ async def api_import_preannotations(
 @router.get("/{dataset_id}/releases")
 async def api_dataset_releases(
     dataset_id: str,
-    user: dict[str, Any] = Depends(require_permission("datasets")),
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     rows = (
@@ -619,10 +660,12 @@ async def api_dataset_delete_release(
 async def api_dataset_download_release(
     dataset_id: str,
     release_id: int,
-    user: dict[str, Any] = Depends(require_permission("datasets")),
+    user: dict[str, Any] = Depends(require_permission("dataset_release")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
+    if not is_valid_int32_id(release_id):
+        raise HTTPException(status_code=404, detail="release_not_found")
     rel = await db.get(DatasetRelease, release_id)
     if rel is None or rel.dataset_id != dataset_id.strip() or rel.status == "building":
         raise HTTPException(status_code=404, detail="release_not_found")

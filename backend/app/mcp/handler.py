@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import Dataset, DatasetItem, DatasetRelease, McpToken
-from app.mcp.tools import MCP_SCOPE_BY_ID, TOOL_BY_NAME, TOOL_DEFS, expand_effective_scopes
+from app.core.scopes import expand_effective_scopes
+from app.mcp.tools import MCP_SCOPE_BY_ID, TOOL_BY_NAME, TOOL_DEFS
 from app.services.auth_service import (
     create_access_request,
     get_mcp_policy,
@@ -24,15 +25,20 @@ from app.services.auth_service import (
     record_audit,
 )
 from app.services.bundles_service import BundlesService
-from app.services.dataset_service import (
+from app.services.dataset.datasets import list_datasets
+from app.services.dataset.items import query_dataset_items
+from app.services.dataset.leases import (
+    CLAIMABLE_STATUSES,
+    EXPLICIT_STATUS_FILTERS,
     claim_dataset_item,
-    find_sample_duplicates,
-    list_datasets,
-    promote_samples_to_dataset,
-    query_dataset_items,
-    query_samples,
     release_dataset_item,
-    submit_annotation,
+)
+from app.services.dataset.mutations import submit_annotation
+from app.services.dataset_common import INT32_MAX
+from app.services.dataset_curation import (
+    find_sample_duplicates,
+    promote_samples_to_dataset,
+    query_samples,
     triage_sample,
 )
 from app.services.feedback_service import FeedbackService
@@ -428,30 +434,42 @@ async def _execute_tool(
         ds_id = str(args.get("dataset_id") or "").strip()
         if allowed_datasets and ds_id not in allowed_datasets:
             return False, {"error": "dataset_not_allowed", "dataset_id": ds_id}
-        st = str(args.get("status") if "status" in args else "pending")
-        mcp_sid = f"mcp:{user.get('token_id') or login}"
+        raw_status = args.get("status") if "status" in args else "pending"
+        status_filter = str(raw_status or "").strip()
+        if status_filter == "all":
+            status_filter = ""
+        if status_filter and status_filter not in EXPLICIT_STATUS_FILTERS:
+            return False, {
+                "error": "invalid_status",
+                "allowed_statuses": list(EXPLICIT_STATUS_FILTERS) + ["all"],
+            }
+        if status_filter == "in_review" and not (user.get("permissions") or {}).get(
+            "annotation_review"
+        ):
+            return False, {
+                "error": "missing_permission:annotation_review",
+                "required_permission": "annotation_review",
+            }
+        mcp_sid = f"mcp:{user.get('token_id') or login}"[:64]
+        want_limit = _int_arg(args, "limit", 10, minimum=1, maximum=30)
         code, payload = await query_dataset_items(
             db,
             ds_id,
             split=str(args.get("split") or ""),
-            status=st,
-            limit=min(60, _int_arg(args, "limit", 10, minimum=1, maximum=30) * 2),
+            status=status_filter,
+            statuses=CLAIMABLE_STATUSES if not status_filter else None,
+            limit=want_limit,
+            actor=login,
+            available_only=True,
+            client_session_id=mcp_sid,
         )
         if code == 200:
-            want_limit = _int_arg(args, "limit", 10, minimum=1, maximum=30)
-            unlocked_items = [
-                it
-                for it in (payload.get("items") or [])
-                if not it.get("lock_owner")
-                or (it.get("lock_owner") == login and it.get("lock_session_id") in ("", mcp_sid))
-            ][:want_limit]
-            for it in unlocked_items:
+            for it in payload.get("items") or []:
                 isig = issue_download_sig(settings, kind="dataset_item_image", target=it["image_token"], login=login, token_id=tok_id)
                 it["signed_image_url"] = f"{origin}/api/mcp/download?sig={isig}"
                 if it.get("mask_token"):
                     msig = issue_download_sig(settings, kind="dataset_item_mask", target=it["mask_token"], login=login, token_id=tok_id)
                     it["signed_mask_url"] = f"{origin}/api/mcp/download?sig={msig}"
-            payload["items"] = unlocked_items
         return code == 200, payload
 
     if name == "labeling_lock":
@@ -464,37 +482,44 @@ async def _execute_tool(
         item_ids: list[int] = []
         for raw_id in raw_ids[:30]:
             iid_val, iid_ok = _coerce_int(raw_id)
-            if not iid_ok or iid_val is None or iid_val <= 0:
+            if (
+                not iid_ok
+                or iid_val is None
+                or iid_val <= 0
+                or iid_val > INT32_MAX
+            ):
                 return False, {"error": "invalid_item_id", "value": str(raw_id)[:32]}
             item_ids.append(iid_val)
         if action not in ("claim", "release") or not item_ids:
             return False, {"error": "invalid_lock_request"}
-        item_meta: dict[int, tuple[str, str]] = {}
         rows = (
             await db.execute(
-                select(DatasetItem.id, DatasetItem.dataset_id, DatasetItem.status).where(
+                select(DatasetItem.id, DatasetItem.dataset_id).where(
                     DatasetItem.id.in_(sorted(set(item_ids)))
                 )
             )
         ).all()
-        item_meta = {int(rid): (str(did), str(st)) for rid, did, st in rows}
-        mcp_sid = f"mcp:{user.get('token_id') or login}"
+        item_dataset = {int(rid): str(did) for rid, did in rows}
+        mcp_sid = f"mcp:{user.get('token_id') or login}"[:64]
         results: list[dict[str, Any]] = []
         ok_cnt = 0
         for iid_int in item_ids:
-            meta = item_meta.get(iid_int)
-            ds_id = meta[0] if meta else None
+            ds_id = item_dataset.get(iid_int)
             if allowed_datasets and ds_id not in allowed_datasets:
                 results.append({"item_id": iid_int, "ok": False, "error": "dataset_not_allowed"})
                 continue
-            # Never acquire a lease on a human-approved / in-review item: AI
-            # annotations cannot overwrite those, so a lock only blocks humans.
-            if action == "claim" and meta is not None and meta[1] in ("approved", "in_review"):
-                results.append({"item_id": iid_int, "ok": False, "error": "human_annotation_protected"})
-                continue
             if action == "claim":
+                # Never acquire a lease on a human-approved / in-review item:
+                # AI annotations cannot overwrite those, so a lock only blocks
+                # humans. The status check runs under the row lock inside
+                # claim_dataset_item to close the pre-check TOCTOU window.
                 code, payload = await claim_dataset_item(
-                    db, settings, item_id=iid_int, actor=login, session_id=mcp_sid
+                    db,
+                    settings,
+                    item_id=iid_int,
+                    actor=login,
+                    session_id=mcp_sid,
+                    reject_protected_statuses=True,
                 )
             else:
                 code, payload = await release_dataset_item(
@@ -504,6 +529,9 @@ async def _execute_tool(
                 ok_cnt += 1
                 results.append({"item_id": iid_int, "ok": True, "item": payload["item"]})
             else:
+                # Failed lease ops may have returned under an acquired row
+                # lock; release the transaction before the next batch entry.
+                await db.rollback()
                 results.append({"item_id": iid_int, "ok": False, "error": payload.get("error")})
         return ok_cnt > 0, {"ok": ok_cnt > 0, "action": action, "succeeded": ok_cnt, "results": results}
 
@@ -517,7 +545,7 @@ async def _execute_tool(
             if not isinstance(entry, dict):
                 continue
             iid_val, iid_ok = _coerce_int(entry.get("item_id"))
-            if iid_ok and iid_val is not None and iid_val > 0:
+            if iid_ok and iid_val is not None and 0 < iid_val <= INT32_MAX:
                 requested_ids.append(iid_val)
         # Only preload lightweight `(id, dataset_id)` pairs for whitelist checks.
         # Do NOT preload ORM DatasetItem entities: with `expire_on_commit=False`
@@ -539,7 +567,12 @@ async def _execute_tool(
             if not isinstance(entry, dict):
                 continue
             iid_val, iid_ok = _coerce_int(entry.get("item_id"))
-            if not iid_ok or iid_val is None or iid_val <= 0:
+            if (
+                not iid_ok
+                or iid_val is None
+                or iid_val <= 0
+                or iid_val > INT32_MAX
+            ):
                 results.append({"item_id": 0, "ok": False, "error": "invalid_item_id"})
                 continue
             iid = iid_val
@@ -604,6 +637,9 @@ async def _execute_tool(
                     "item": payload["item"],
                 })
             else:
+                # A rejected submit may have left the shared batch session in a
+                # transaction holding row locks; roll back before the next item.
+                await db.rollback()
                 err_entry: dict[str, Any] = {"item_id": iid, "ok": False, "error": payload.get("error")}
                 for key in ("server_version", "base_version", "lock_owner", "same_user_other_tab", "hint", "item"):
                     if key in payload:

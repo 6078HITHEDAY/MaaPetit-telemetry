@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../api/client';
 import type { McpScopeSpec, McpTokenInfo } from '../../../api/types';
 import { McpTokenEditorModal } from '../../mcp/McpTokenEditorModal';
+import { InvitesSection } from './InvitesSection';
 import { MembersSection } from './MembersSection';
 import { PolicyOverview } from './PolicyOverview';
 import { RequestsSection } from './RequestsSection';
@@ -145,7 +146,17 @@ export function AccessTab({ onAdminMsg }: Props) {
         onMutate={(payload) => mcpMut.mutate(payload)}
       />
 
-      {/* 3. Unified Member & RBAC Allowlist */}
+      {/* 3. Temporary Community Invite Codes */}
+      {accessQ.data && (
+        <InvitesSection
+          invites={accessQ.data.invites || []}
+          publicOrigin={window.location.origin}
+          isPending={accessMut.isPending}
+          onMutate={(payload) => accessMut.mutate(payload)}
+        />
+      )}
+
+      {/* 4. Unified Member & RBAC Allowlist */}
       {accessQ.data && (
         <MembersSection
           accessData={accessQ.data}

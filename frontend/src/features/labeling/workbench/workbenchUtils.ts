@@ -18,8 +18,6 @@ export function cloneLabelState(d: LabelState): LabelState {
   };
 }
 
-export const cloneDraft = cloneLabelState;
-
 export function draftFromItem(item: DatasetItem): LabelState {
   return {
     boxes: (item.boxes || []).map((b: YoloBox) => ({ ...b })),

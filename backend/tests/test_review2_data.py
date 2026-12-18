@@ -27,9 +27,10 @@ import pytest
 from sqlalchemy import select
 
 from app.db.models import DatasetRelease, RawSample
+from app.services import dataset_curation as ds_curation
 from app.services import dataset_export as ds_export
 from app.services import dataset_legacy as ds_legacy
-from app.services import dataset_service as ds_svc
+from app.services.dataset.mutations import submit_annotation
 from app.services.imaging import MAX_YOLO_TXT_LINES, parse_yolo_txt
 
 
@@ -156,7 +157,7 @@ async def test_duplicate_hints_exclude_quarantine_on_include_duplicates_path(tes
     # Service-level: exact/near duplicate clusters must contain only the two
     # non-quarantined samples, never the quarantined one.
     async with test_env["app"].state.session_factory() as db:
-        dups = await ds_svc.find_sample_duplicates(db, max_hamming=4, limit=20)
+        dups = await ds_curation.find_sample_duplicates(db, max_hamming=4, limit=20)
     groups = dups["exact_duplicate_groups"] + dups["near_duplicate_groups"]
     assert groups
     exposed = {s["id"] for g in groups for s in g["samples"]}
@@ -304,7 +305,7 @@ async def test_falsy_non_list_annotation_payload_returns_400(test_env):
 
     async with test_env["app"].state.session_factory() as db:
         for bad in ("", {}, 0, False, "not-a-list"):
-            code, payload = await ds_svc.submit_annotation(
+            code, payload = await submit_annotation(
                 db,
                 settings,
                 item_id=int(item["id"]),
@@ -317,7 +318,7 @@ async def test_falsy_non_list_annotation_payload_returns_400(test_env):
             await db.rollback()
 
         for bad in ("", {}, 0, False):
-            code, payload = await ds_svc.submit_annotation(
+            code, payload = await submit_annotation(
                 db,
                 settings,
                 item_id=int(item["id"]),
@@ -401,7 +402,7 @@ async def test_delete_release_blocks_building_and_unlinks_after_commit(
     monkeypatch.setattr(ds_export, "record_audit", _boom_audit)
     async with test_env["app"].state.session_factory() as db:
         with pytest.raises(RuntimeError):
-            await ds_svc.delete_dataset_release(
+            await ds_export.delete_dataset_release(
                 db,
                 settings,
                 dataset_id="del_rel_ds",
@@ -469,18 +470,18 @@ async def test_release_zip_path_is_release_unique_and_failure_keeps_others(
         other_path.write_bytes(b"OTHER-BUILD")
         return await real_write(*args, **kwargs)
 
-    real_write = ds_svc._write_dataset_archive_file
+    real_write = ds_export._write_dataset_archive_file
 
     async def _boom_audit(*args, **kwargs):
         raise RuntimeError("final commit failed")
 
     monkeypatch.setattr(
-        ds_svc, "_write_dataset_archive_file", _write_then_fail_final_commit
+        ds_export, "_write_dataset_archive_file", _write_then_fail_final_commit
     )
     monkeypatch.setattr(ds_export, "record_audit", _boom_audit)
     async with test_env["app"].state.session_factory() as db:
         with pytest.raises(RuntimeError):
-            await ds_svc.build_dataset_release(
+            await ds_export.build_dataset_release(
                 db,
                 settings,
                 dataset_id="uniq_rel_ds",
@@ -581,7 +582,7 @@ async def test_legacy_import_offloads_disk_work_and_survives_bad_labels(
     monkeypatch.setattr(ds_legacy, "_probe_legacy_archive", _spy_archive)
 
     async with test_env["app"].state.session_factory() as db:
-        res = await ds_svc.import_legacy_datasets(db, settings, actor="owner")
+        res = await ds_legacy.import_legacy_datasets(db, settings, actor="owner")
     assert res["datasets"] == 1 and res["items"] == 2
     assert manifest_threads and all(name != main_thread for name in manifest_threads)
     assert scan_threads and all(name != main_thread for name in scan_threads)

@@ -65,6 +65,15 @@ from app.services.auth_identity import (
     upsert_github_user,
     verify_download_sig,
 )
+from app.services.auth_invites import (
+    INVITE_COOKIE,
+    INVITE_COOKIE_TTL_SECONDS,
+    create_invite_code,
+    list_invite_codes,
+    normalize_invite_code,
+    redeem_invite_code_if_valid,
+    revoke_invite_code,
+)
 from app.services.auth_mcp import (
     _clean_allowed_datasets,
     _token_dict,
@@ -97,6 +106,13 @@ __all__ = [
     "DEFAULT_MCP_POLICY",
     "DOWNLOAD_SIG_TTL_SECONDS",
     "GitHubIdentityConflictError",
+    "INVITE_COOKIE",
+    "INVITE_COOKIE_TTL_SECONDS",
+    "create_invite_code",
+    "list_invite_codes",
+    "normalize_invite_code",
+    "redeem_invite_code_if_valid",
+    "revoke_invite_code",
     "MAX_ACTIVE_TOKENS_PER_USER",
     "SESSION_COOKIE",
     "SESSION_TTL_SECONDS",

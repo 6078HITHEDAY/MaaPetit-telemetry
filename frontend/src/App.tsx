@@ -193,8 +193,8 @@ function AuthenticatedApp() {
         {p.feedback_read && <Route path="/feedback" element={<FeedbackPage me={me} />} />}
         {p.bundles && <Route path="/bundles" element={<BundlesPage />} />}
         {(p.samples || p.curate) && <Route path="/curation" element={<CurationPage />} />}
-        {p.datasets && <Route path="/datasets" element={<DatasetsPage />} />}
-        {p.datasets && <Route path="/datasets/:datasetId/organize" element={<DatasetOrganizePage />} />}
+        {p.datasets && <Route path="/datasets" element={<DatasetsPage me={me} />} />}
+        {p.dataset_manage && <Route path="/datasets/:datasetId/organize" element={<DatasetOrganizePage />} />}
         {p.datasets && <Route path="/datasets/:datasetId/label" element={<LabelingWorkbenchPage me={me} />} />}
         <Route path="/mcp" element={<McpPage me={me} />} />
         {p.admin && <Route path="/admin/mcp" element={<Navigate to="/admin/access" replace />} />}

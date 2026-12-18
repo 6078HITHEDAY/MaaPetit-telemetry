@@ -11,7 +11,7 @@ import {
   friendlyApiError,
   samplesExportUrl,
 } from '../../api/client';
-import type { DatasetInfo, DatasetReleaseInfo } from '../../api/types';
+import type { DatasetInfo, DatasetReleaseInfo, MeResponse } from '../../api/types';
 import { DataTable } from '../../components/DataTable';
 import { AppIcon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
@@ -38,13 +38,22 @@ const STATUS_OPTIONS = [
 
 const SPLIT_OPTIONS = ['train', 'val', 'test', 'val_corners'];
 
-export function DatasetsPage() {
+export function DatasetsPage({ me }: { me: MeResponse }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
 
+  const canCurate = Boolean(me.permissions.samples || me.permissions.curate);
+  const canManage = Boolean(me.permissions.dataset_manage);
+  const canRelease = Boolean(me.permissions.dataset_release);
+
   const rawTab = params.get('tab');
-  const activeTab: DataTab = rawTab === 'curation' ? 'curation' : rawTab === 'exports' ? 'exports' : 'overview';
+  const activeTab: DataTab =
+    rawTab === 'curation' && canCurate
+      ? 'curation'
+      : rawTab === 'exports' && canRelease
+        ? 'exports'
+        : 'overview';
 
   // Create dataset modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -77,6 +86,7 @@ export function DatasetsPage() {
   const releasesQ = useQuery({
     queryKey: ['all-dataset-releases'],
     queryFn: () => api.allDatasetReleases(),
+    enabled: canRelease,
   });
 
   const datasets: DatasetInfo[] = dsQ.data?.datasets || [];
@@ -300,26 +310,30 @@ export function DatasetsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="mp-seg" role="tablist" aria-label="数据中心分页">
-            {[
-              ['overview', '数据集总览'],
-              ['curation', '采样清洗与入集'],
-              ['exports', '导出与版本快照'],
-            ].map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === k}
-                className={activeTab === k ? 'active' : ''}
-                onClick={() => setTab(k as DataTab)}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+          {(canCurate || canRelease) && (
+            <div className="mp-seg" role="tablist" aria-label="数据中心分页">
+              {(
+                [
+                  ['overview', '数据集总览'],
+                  ...(canCurate ? [['curation', '采样清洗与入集']] : []),
+                  ...(canRelease ? [['exports', '导出与版本快照']] : []),
+                ] as Array<[DataTab, string]>
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === k}
+                  className={activeTab === k ? 'active' : ''}
+                  onClick={() => setTab(k)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
 
-          {activeTab === 'overview' && (
+          {activeTab === 'overview' && canManage && (
             <button
               type="button"
               className="mp-btn mp-btn-primary"
@@ -443,19 +457,21 @@ export function DatasetsPage() {
                 align: 'right',
                 render: (d) => (
                   <div className="inline-flex items-center gap-2">
+                    {canManage && (
+                      <button
+                        type="button"
+                        className="mp-btn h-8 px-2.5 text-[12px]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/datasets/${encodeURIComponent(d.id)}/organize`);
+                        }}
+                      >
+                        整理样本
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="mp-btn h-8 px-2.5 text-[12px]"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/datasets/${encodeURIComponent(d.id)}/organize`);
-                      }}
-                    >
-                      整理样本
-                    </button>
-                    <button
-                      type="button"
-                      className="mp-btn h-8 px-2.5 text-[12px]"
+                      className={`mp-btn h-8 px-2.5 text-[12px] ${!canManage ? 'mp-btn-primary' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         navigate(`/datasets/${encodeURIComponent(d.id)}/label`);
@@ -463,16 +479,18 @@ export function DatasetsPage() {
                     >
                       开始标注
                     </button>
-                    <button
-                      type="button"
-                      className="mp-btn h-8 px-2.5 text-[12px]"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTab('exports', d.id);
-                      }}
-                    >
-                      导出/发布
-                    </button>
+                    {canRelease && (
+                      <button
+                        type="button"
+                        className="mp-btn h-8 px-2.5 text-[12px]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTab('exports', d.id);
+                        }}
+                      >
+                        导出/发布
+                      </button>
+                    )}
                   </div>
                 ),
               },
@@ -482,10 +500,10 @@ export function DatasetsPage() {
       )}
 
       {/* Tab 2: Curation */}
-      {activeTab === 'curation' && <CurationPage embedded />}
+      {activeTab === 'curation' && canCurate && <CurationPage embedded />}
 
       {/* Tab 3: Unified Export & Snapshot Center */}
-      {activeTab === 'exports' && (
+      {activeTab === 'exports' && canRelease && (
         <div className="mp-dashboard">
           <section className="mp-section space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">

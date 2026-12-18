@@ -14,12 +14,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import safe_resolve_under
-from app.db.models import Annotation, DatasetItem
+from app.db.models import Annotation, Dataset, DatasetItem
 
 
 DATASET_ID_RE = re.compile(r"^[a-z0-9_-]{2,40}$")
 
 _IN_CHUNK = 500
+# SQLAlchemy model primary keys and integer version columns are 32-bit integers
+# on PostgreSQL (SERIAL / INTEGER); binding an out-of-range Python int raises
+# asyncpg.DataError.
+INT32_MIN = -2_147_483_648
+INT32_MAX = 2_147_483_647
+
+
+def is_valid_int32_id(value: Any) -> bool:
+    """Return True when ``value`` is a positive 32-bit PostgreSQL integer ID."""
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= INT32_MAX
 
 
 def _chunked(values: list[Any], size: int) -> list[list[Any]]:
@@ -97,6 +107,25 @@ async def _still_referenced(
             if p is not None:
                 referenced.add(p)
     return referenced
+
+
+async def _lock_dataset_row(db: AsyncSession, dataset_id: str) -> Dataset | None:
+    """Freshly reload (and on PostgreSQL lock) a Dataset row.
+
+    ``classes`` is a JSON snapshot, so a stale identity-map row would let a
+    concurrent ``update_classes`` slip between validation and commit. Always
+    use ``populate_existing``; SQLite has no row locks, PostgreSQL takes
+    ``SELECT ... FOR UPDATE`` to serialize schema changes against writes.
+    """
+    stmt = (
+        select(Dataset)
+        .where(Dataset.id == dataset_id)
+        .execution_options(populate_existing=True)
+    )
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def _annotations_by_item(

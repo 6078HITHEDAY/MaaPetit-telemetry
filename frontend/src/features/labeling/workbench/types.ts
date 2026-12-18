@@ -10,6 +10,8 @@ export type ToolMode = 'draw' | 'edit';
 
 export type ImgLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
+export type LeasePhase = 'idle' | 'claiming' | 'leased' | 'verifying' | 'lockedByOther' | 'released';
+
 export interface LabelPickerState {
   idx: number;
   x: number;
@@ -24,13 +26,14 @@ export interface LockState {
   expiresAt: number;
 }
 
-export type ConflictIntent = 'draft' | 'review' | 'approve';
+export type ConflictIntent = 'draft' | 'review' | 'approve' | 'reject';
 
 export interface ConflictModalState {
   baseVersion: number;
   serverVersion: number;
   serverItem: DatasetItem;
   intent: ConflictIntent;
+  activationEpoch?: number;
 }
 
 export interface SaveSnapshot {
@@ -44,6 +47,8 @@ export interface SaveSnapshot {
   isDirty: boolean;
   autoSave: boolean;
   lockedByOther: boolean;
+  saveBlocked: boolean;
+  needsRevalidation: boolean;
   datasetId: string;
   status: string;
 }
@@ -62,6 +67,13 @@ export interface HoverHandle {
 export interface HoverVertex {
   polyIdx: number;
   ptIdx: number;
+}
+
+export interface HoverEdge {
+  polyIdx: number;
+  afterIdx: number;
+  sx: number;
+  sy: number;
 }
 
 export type DragState =

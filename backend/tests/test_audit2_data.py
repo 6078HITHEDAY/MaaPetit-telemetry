@@ -143,9 +143,9 @@ async def test_concurrent_release_same_tag_returns_409_and_keeps_winner_zip(test
     ctx = await _seed_dataset_with_approved_item(client, settings, cookie_for, "race_ds")
     l3 = ctx["l3"]
 
-    from app.services import dataset_service as ds_svc
+    from app.services import dataset_export as ds_export
 
-    real_write = ds_svc._write_dataset_archive_file
+    real_write = ds_export._write_dataset_archive_file
     state: dict[str, object] = {"calls": 0, "loser": None}
     first_started = {"done": False}
 
@@ -161,7 +161,7 @@ async def test_concurrent_release_same_tag_returns_409_and_keeps_winner_zip(test
             first_started["done"] = True
         return await real_write(db, settings_, ds, zip_path, **kwargs)
 
-    monkeypatch.setattr(ds_svc, "_write_dataset_archive_file", _interleaved)
+    monkeypatch.setattr(ds_export, "_write_dataset_archive_file", _interleaved)
 
     r_winner = await client.post("/api/datasets/race_ds/releases", json={"version_tag": "v1"}, cookies=l3)
     assert r_winner.status_code == 201, r_winner.text
@@ -179,7 +179,7 @@ async def test_concurrent_release_same_tag_returns_409_and_keeps_winner_zip(test
     archive = zips[0]
     assert archive.is_file()
     assert archive.stat().st_size == winner["zip_size_bytes"]
-    assert ds_svc._sha256_file_and_size(archive)[0] == winner["zip_sha256"]
+    assert ds_export._sha256_file_and_size(archive)[0] == winner["zip_sha256"]
 
     # The loser must not have left a reservation or a stray temp file behind.
     monkeypatch.undo()
@@ -201,12 +201,12 @@ async def test_failed_release_build_releases_its_tag_reservation(test_env, monke
     ctx = await _seed_dataset_with_approved_item(client, settings, cookie_for, "fail_rel_ds")
     l3 = ctx["l3"]
 
-    from app.services import dataset_service as ds_svc
+    from app.services import dataset_export as ds_export
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(ds_svc, "_write_dataset_archive_file", _boom)
+    monkeypatch.setattr(ds_export, "_write_dataset_archive_file", _boom)
     with pytest.raises(RuntimeError):
         await client.post("/api/datasets/fail_rel_ds/releases", json={"version_tag": "v1"}, cookies=l3)
 
@@ -286,7 +286,7 @@ async def test_abandoned_building_reservation_is_reclaimable(test_env):
 # Low - near-duplicate LSH bucketing must stay exact at every threshold
 # --------------------------------------------------------------------------- #
 def test_phash_blocks_partition_all_64_bits_without_empty_groups():
-    from app.services.dataset_service import _phash_blocks
+    from app.services.dataset_curation import _phash_blocks
 
     for blocks in (1, 2, 5, 8, 16, 17, 20, 64):
         for phash in ("0" * 16, "f" * 16, "8f1c2d3e4a5b6c7d"):
@@ -310,7 +310,7 @@ def test_near_duplicate_lsh_matches_brute_force_at_high_threshold():
     """Pigeonhole guarantee: any pair within `max_hamming` shares a block."""
     import random
 
-    from app.services.dataset_service import _find_near_duplicate_groups, _phash_blocks
+    from app.services.dataset_curation import _find_near_duplicate_groups, _phash_blocks
     from app.services.imaging import hamming_distance_hex
 
     rng = random.Random(20261215)

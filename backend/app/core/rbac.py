@@ -9,7 +9,7 @@ TIERS: dict[str, dict[str, Any]] = {
         "rank": 1,
         "code": "L1",
         "label": "贡献者",
-        "desc": "总览趋势、全功能健康与版本矩阵、环境与性能画像",
+        "desc": "总览趋势、全功能健康与版本矩阵、环境与性能画像 + 已清洗数据集在线协同打标（提交复核）",
     },
     "core": {
         "rank": 2,
@@ -103,20 +103,20 @@ def permissions_for_tier(tier: str) -> dict[str, bool]:
         "overview": r >= 1,
         "features": r >= 1,
         "env": r >= 1,
+        "datasets": r >= 1,
+        "annotate": r >= 1,
         # L2+
         "fishing_deep": r >= 2,
         "tree_ab": r >= 2,
         "release_diff": r >= 2,
         "errors": r >= 2,
         "feedback_read": r >= 2,
-        # L3+ (curation, annotation, samples, datasets, triage)
+        # L3+ (curation, review, raw samples, dataset management & release, triage)
         "errors_triage": r >= 3,
         "bundles": r >= 3,
         "feedback_triage": r >= 3,
         "samples": r >= 3,
-        "datasets": r >= 3,
         "curate": r >= 3,
-        "annotate": r >= 3,
         "annotation_review": r >= 3,
         "dataset_manage": r >= 3,
         "dataset_release": r >= 3,

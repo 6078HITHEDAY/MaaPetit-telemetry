@@ -9,6 +9,7 @@ from datetime import timedelta
 import hashlib
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -27,8 +28,17 @@ from app.core.security import safe_resolve_under
 from app.db.base import utcnow
 from app.db.models import Annotation, Dataset, DatasetItem, DatasetRelease, RawSample
 from app.services.auth_service import record_audit
-from app.services.dataset_common import _IN_CHUNK, _as_utc, _chunked, _unlink_paths
+from app.services.dataset.items import effective_item_dimensions
+from app.services.dataset_common import (
+    _IN_CHUNK,
+    _as_utc,
+    _chunked,
+    _unlink_paths,
+    is_valid_int32_id,
+)
 from app.services.imaging import format_yolo_txt
+
+logger = logging.getLogger(__name__)
 
 
 VALID_EXPORT_FORMATS: tuple[str, ...] = (
@@ -136,6 +146,7 @@ async def _collect_dataset_archive(
         ann = (
             ann_map.get(it.current_annotation_id) if it.current_annotation_id else None
         )
+        item_w, item_h = effective_item_dimensions(it)
         mask_path: Path | None = None
         if (
             ds.task_type != "yolo"
@@ -167,8 +178,8 @@ async def _collect_dataset_archive(
                 "arc_name": arc_name,
                 "split": it.split,
                 "status": it.status,
-                "width": int(it.width or 1280),
-                "height": int(it.height or 720),
+                "width": item_w,
+                "height": item_h,
                 "version": int(ann.version) if ann else 0,
                 "author": ann.author if ann else "",
                 "boxes": list(ann.boxes or []) if ann else [],
@@ -553,7 +564,7 @@ async def build_dataset_release(
     )
     published = False
     try:
-        total_cnt, split_counts = await _call_archive_writer(
+        total_cnt, split_counts = await _write_dataset_archive_file(
             db,
             settings,
             ds,
@@ -586,6 +597,7 @@ async def build_dataset_release(
             await db.execute(verify_stmt.execution_options(populate_existing=True))
         ).scalar_one_or_none()
         if live_row is None or live_row.status != "building":
+            await db.rollback()
             await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
             return 409, {"ok": False, "error": "release_build_superseded"}
         rel_row = live_row
@@ -651,7 +663,7 @@ async def export_dataset_adhoc(
     tmp_path = Path(tmp_f.name)
     tmp_f.close()
     try:
-        total_cnt, split_counts = await _call_archive_writer(
+        total_cnt, split_counts = await _write_dataset_archive_file(
             db,
             settings,
             ds,
@@ -688,6 +700,8 @@ async def _lock_release_row(db: AsyncSession, rel_id: int) -> DatasetRelease | N
     tests still get `populate_existing=True` so a stale identity-map object
     cannot hide a concurrent status change (e.g. building -> ready).
     """
+    if not is_valid_int32_id(rel_id):
+        return None
     bind = db.get_bind()
     if bind is not None and bind.dialect.name == "postgresql":
         return (
@@ -710,28 +724,39 @@ async def delete_dataset_release(
     actor: str,
     actor_tier: str,
 ) -> tuple[int, dict[str, Any]]:
-    rel = await _lock_release_row(db, int(release_id))
-    if rel is None or rel.dataset_id != dataset_id.strip():
+    if not is_valid_int32_id(release_id):
         return 404, {"ok": False, "error": "release_not_found"}
-    # A `building` row is an in-flight reservation, not a published release; it
-    # is hidden everywhere else, so deleting it would race the builder and leave
-    # an orphaned archive. The builder owns cleanup on failure.
-    if rel.status == "building":
-        return 409, {"ok": False, "error": "release_build_in_progress"}
-    zpath = safe_resolve_under(Path(settings.datasets_dir), rel.zip_rel_path)
-    tag = rel.version_tag
-    await db.delete(rel)
-    await record_audit(
-        db,
-        actor=actor,
-        actor_tier=actor_tier,
-        category="dataset",
-        action="delete_release",
-        target=f"{dataset_id}:{tag}",
-    )
-    # Commit first: a failed DB delete must never remove the archive of a release
-    # that still exists. Only after the row is gone is the file unreachable.
-    await db.commit()
+    rel = await _lock_release_row(db, int(release_id))
+    committed = False
+    try:
+        if rel is None or rel.dataset_id != dataset_id.strip():
+            return 404, {"ok": False, "error": "release_not_found"}
+        # A `building` row is an in-flight reservation, not a published release; it
+        # is hidden everywhere else, so deleting it would race the builder and leave
+        # an orphaned archive. The builder owns cleanup on failure.
+        if rel.status == "building":
+            return 409, {"ok": False, "error": "release_build_in_progress"}
+        zpath = safe_resolve_under(Path(settings.datasets_dir), rel.zip_rel_path)
+        tag = rel.version_tag
+        await db.delete(rel)
+        await record_audit(
+            db,
+            actor=actor,
+            actor_tier=actor_tier,
+            category="dataset",
+            action="delete_release",
+            target=f"{dataset_id}:{tag}",
+        )
+        # Commit first: a failed DB delete must never remove the archive of a release
+        # that still exists. Only after the row is gone is the file unreachable.
+        await db.commit()
+        committed = True
+    finally:
+        if not committed:
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("Failed to rollback transaction in delete_dataset_release", exc_info=True)
     if zpath is not None and await asyncio.to_thread(zpath.is_file):
         await _unlink_paths([zpath])
     return 200, {"ok": True}
@@ -869,16 +894,3 @@ async def export_samples_archive(
     except BaseException:
         await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
         raise
-
-
-async def _call_archive_writer(*args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
-    """Route through the facade so the historical test seam keeps working.
-
-    Existing tests monkeypatch ``app.services.dataset_service._write_dataset_archive_file``;
-    after the domain split the implementation lives here, so resolve the facade
-    attribute dynamically at call time.
-    """
-    from app.services import dataset_service as facade
-
-    writer = getattr(facade, "_write_dataset_archive_file", _write_dataset_archive_file)
-    return await writer(*args, **kwargs)

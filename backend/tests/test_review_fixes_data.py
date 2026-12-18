@@ -10,8 +10,8 @@ import pytest
 from sqlalchemy import select
 
 from app.db.models import AuditLog, DatasetRelease, RawSample
-from app.services import dataset_service as ds_svc
-from app.services.dataset_service import query_samples, triage_sample
+from app.services import dataset_export as ds_export
+from app.services.dataset_curation import query_samples, triage_sample
 from app.services.imaging import (
     MAX_BOXES,
     MAX_POLYGONS,
@@ -214,7 +214,7 @@ async def test_superseded_release_build_aborts_without_touching_new_zip(test_env
         cookies=l3,
     )
     archive_path = settings.datasets_dir / "archives" / f"{ds_id}-v1.zip"
-    real_write = ds_svc._write_dataset_archive_file
+    real_write = ds_export._write_dataset_archive_file
 
     async def _supersede_during_build(db, settings_, ds, zip_path, **kwargs):
         # Simulate another process reclaiming our stale reservation, publishing a
@@ -243,10 +243,10 @@ async def test_superseded_release_build_aborts_without_touching_new_zip(test_env
         archive_path.write_bytes(b"B-ZIP")
         return await real_write(db, settings_, ds, zip_path, **kwargs)
 
-    monkeypatch.setattr(ds_svc, "_write_dataset_archive_file", _supersede_during_build)
+    monkeypatch.setattr(ds_export, "_write_dataset_archive_file", _supersede_during_build)
 
     async with app.state.session_factory() as db:
-        code, payload = await ds_svc.build_dataset_release(
+        code, payload = await ds_export.build_dataset_release(
             db,
             settings,
             dataset_id=ds_id,

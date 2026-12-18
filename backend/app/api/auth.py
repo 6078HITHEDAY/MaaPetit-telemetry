@@ -14,13 +14,17 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.services.auth_service import (
     GitHubIdentityConflictError,
+    INVITE_COOKIE,
+    INVITE_COOKIE_TTL_SECONDS,
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
     STATE_COOKIE,
     auto_grant_repo_developer_if_eligible,
     get_optional_user,
     issue_session_token,
+    normalize_invite_code,
     record_audit,
+    redeem_invite_code_if_valid,
     resolve_user_access,
     upsert_github_user,
 )
@@ -38,6 +42,7 @@ def _get_github_service(request: Request, settings: Settings = Depends(get_setti
 @router.get("/auth/github/login")
 @router.get("/auth/login")
 async def auth_github_login(
+    invite: str = "",
     gh: GitHubService = Depends(_get_github_service),
 ) -> RedirectResponse:
     if not gh.oauth_configured:
@@ -54,6 +59,19 @@ async def auth_github_login(
         samesite="lax",
         secure=secure,
     )
+    clean_invite = normalize_invite_code(invite)
+    if clean_invite:
+        resp.set_cookie(
+            key=INVITE_COOKIE,
+            value=clean_invite,
+            max_age=INVITE_COOKIE_TTL_SECONDS,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=secure,
+        )
+    else:
+        resp.delete_cookie(INVITE_COOKIE, path="/")
     return resp
 
 
@@ -102,6 +120,7 @@ async def auth_github_callback(
             )
         err_resp.delete_cookie(STATE_COOKIE, path="/")
         return err_resp
+    invite_cookie = request.cookies.get(INVITE_COOKIE, "")
     ok, reason_or_tier = await resolve_user_access(db, settings, login, github_id=profile_gh_id)
     if not ok and reason_or_tier == "not_in_allowlist":
         ok, reason_or_tier = await auto_grant_repo_developer_if_eligible(
@@ -110,6 +129,14 @@ async def auth_github_callback(
             gh,
             login,
             user_token=gh_access_token,
+        )
+    if not ok and reason_or_tier == "not_in_allowlist" and invite_cookie:
+        ok, reason_or_tier = await redeem_invite_code_if_valid(
+            db,
+            settings,
+            code=invite_cookie,
+            login=login,
+            github_id=profile_gh_id,
         )
     secure = settings.normalized_origin.startswith("https://")
 
@@ -126,15 +153,18 @@ async def auth_github_callback(
         )
         accept = request.headers.get("accept", "")
         if "application/json" in accept and "text/html" not in accept:
-            return JSONResponse(
+            err_json = JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
                 content={"ok": False, "error": reason_or_tier, "login": login},
             )
+            err_json.delete_cookie(INVITE_COOKIE, path="/")
+            return err_json
         err_resp = RedirectResponse(
             url=f"/login?error={quote(reason_or_tier)}&login={quote(login)}",
             status_code=302,
         )
         err_resp.delete_cookie(STATE_COOKIE, path="/")
+        err_resp.delete_cookie(INVITE_COOKIE, path="/")
         return err_resp
 
     session_tok = issue_session_token(settings, profile, reason_or_tier)
@@ -150,6 +180,7 @@ async def auth_github_callback(
     )
     resp = RedirectResponse(url="/", status_code=302)
     resp.delete_cookie(STATE_COOKIE, path="/")
+    resp.delete_cookie(INVITE_COOKIE, path="/")
     resp.set_cookie(
         key=SESSION_COOKIE,
         value=session_tok,

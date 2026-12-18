@@ -612,7 +612,7 @@ async def test_telemetry_ingest_does_not_advance_past_half_line(test_env):
     full = f"{line1}\n{line2}\n"
     # Writer has flushed line 1 plus only the first half of line 2.
     partial_len = len(line1) + 1 + len(line2) // 2
-    jsonl.write_text(full[:partial_len], encoding="utf-8")
+    jsonl.write_text(full[:partial_len], encoding="utf-8", newline="\n")
 
     r1 = await client.post("/api/admin/sync", json={"target": "telemetry"}, cookies=owner)
     assert r1.status_code == 200 and r1.json()["result"]["inserted"] == 1
@@ -622,7 +622,7 @@ async def test_telemetry_ingest_does_not_advance_past_half_line(test_env):
         assert cp.byte_offset == len(line1) + 1, "offset advanced past a half-written line"
 
     # The rest of line 2 arrives: it must now parse and be ingested.
-    jsonl.write_text(full, encoding="utf-8")
+    jsonl.write_text(full, encoding="utf-8", newline="\n")
     r2 = await client.post("/api/admin/sync", json={"target": "telemetry"}, cookies=owner)
     assert r2.status_code == 200 and r2.json()["result"]["inserted"] == 1
 

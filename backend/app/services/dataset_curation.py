@@ -64,6 +64,7 @@ LIGHTING_LABELS: dict[str, str] = {
     "day_overcast": "白天阴天",
     "sunset_warm": "黄昏暖光",
     "dusk_cool": "傍晚冷光",
+    "night_bright": "夜间明亮",
     "night_dark": "夜间暗光",
     "night_blue": "夜间蓝光",
     "unknown": "未分类光照",

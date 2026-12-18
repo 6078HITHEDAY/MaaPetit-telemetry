@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import os
 import re
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw
+
+logger = logging.getLogger(__name__)
 
 # Decompression-bomb guard: refuse absurdly large decoded images (~40 MP) instead
 # of relying on Pillow's ~178 MP default.
@@ -66,20 +69,50 @@ MAX_YOLO_TXT_LINES = 10000
 MAX_YOLO_TXT_CHARS = 2_000_000
 
 _INT_RE = re.compile(r"^[+-]?[0-9]+$")
+_REGION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _parse_class_id(value: Any, label: str) -> int:
-    if isinstance(value, bool):
+    """Parse a JSON annotation class id.
+
+    Boxes and polygons share one contract: the class id must be a
+    JSON integer in the platform's 0..255 range (booleans, floats and numeric
+    strings are rejected). Legacy YOLO label *files* use the separate tolerant
+    ``_parse_text_class_id`` parser.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{label} invalid class id")
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            raise ValueError(f"{label} invalid class id")
-        return int(value)
-    if isinstance(value, str) and _INT_RE.match(value.strip()):
-        return int(value.strip())
-    raise ValueError(f"{label} invalid class id")
+    if not (0 <= value <= 255):
+        raise ValueError(f"{label} class id {value} out of range")
+    return value
+
+
+def _parse_optional_region_id(raw: dict[str, Any], label: str) -> str | None:
+    """Return a validated stable region id, or None for legacy id-less records."""
+    value = raw.get("id")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _REGION_ID_RE.fullmatch(value):
+        raise ValueError(f"{label} id must match [A-Za-z0-9_-]{{1,64}}")
+    return value
+
+
+def validate_region_ids(polygons: list[dict[str, Any]]) -> None:
+    """Reject duplicate stable region ids across polygons.
+
+    Stable ids share one namespace per annotation; legacy records without an
+    ``id`` remain valid (missing ids are not treated as duplicates).
+    """
+    seen: set[str] = set()
+    for i, raw in enumerate(polygons):
+        if not isinstance(raw, dict):
+            continue
+        region_id = _parse_optional_region_id(raw, f"polygon[{i}]")
+        if region_id is None:
+            continue
+        if region_id in seen:
+            raise ValueError(f"polygon[{i}] duplicate region id {region_id!r}")
+        seen.add(region_id)
 
 
 def _finite_float(value: Any, label: str) -> float:
@@ -179,10 +212,14 @@ def validate_polygons(polygons: list[dict[str, Any]], valid_class_ids: set[int])
                 raise ValueError(f"polygon[{i}] point ({x}, {y}) out of [0,1] bounds")
             norm_pts.append([round(x, 6), round(y, 6)])
         item: dict[str, Any] = {"cls": cls_id, "points": norm_pts}
+        poly_id = _parse_optional_region_id(p, label)
+        if poly_id is not None:
+            item["id"] = poly_id
         conf = _parse_conf(p.get("conf"), f"polygon[{i}]")
         if conf is not None:
             item["conf"] = conf
         cleaned.append(item)
+    validate_region_ids(cleaned)
     return cleaned
 
 
@@ -192,9 +229,17 @@ def rasterize_polygons_to_mask(
     polygons: list[dict[str, Any]],
     out_path: Path,
 ) -> None:
-    """Render semantic segmentation polygons into a single-channel ('L') PNG where pixel value == class_id."""
+    """Render semantic segmentation polygons into a single-channel ('L') PNG.
+
+    Pixel value == class_id. Polygons are painted in order.
+    """
     w = max(1, int(width))
     h = max(1, int(height))
+    # Decompression-bomb guard for the composite raster itself: a zero/negative
+    # dimension combined with a huge other dimension must not reach Image.new.
+    if w * h > MAX_IMAGE_PIXELS:
+        raise ValueError(f"mask raster too large (max {MAX_IMAGE_PIXELS} pixels)")
+
     mask = Image.new("L", (w, h), 0)
     draw = ImageDraw.Draw(mask)
     for poly in polygons:
@@ -202,6 +247,7 @@ def rasterize_polygons_to_mask(
         pts = [(float(x) * w, float(y) * h) for x, y in poly["points"]]
         if len(pts) >= 3:
             draw.polygon(pts, fill=cls_id)
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.parent / f".{out_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
@@ -212,7 +258,7 @@ def rasterize_polygons_to_mask(
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
-            pass
+            logger.debug("Failed to remove temporary mask %s", tmp_path, exc_info=True)
         raise
 
 

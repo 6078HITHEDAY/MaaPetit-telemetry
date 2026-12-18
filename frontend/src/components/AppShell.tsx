@@ -108,11 +108,11 @@ export function AppShell({
         ],
       });
     }
-    if (p.datasets) {
+    if (p.dataset_release) {
       out.push({ id: 'exports', label: '导出与版本快照', icon: 'download', onSelect: () => navigate('/datasets?tab=exports') });
     }
     return out;
-  }, [navigate, p.curate, p.datasets, p.samples]);
+  }, [navigate, p.curate, p.dataset_release, p.datasets, p.samples]);
 
   const adminItems: MenuLeafItem[] = useMemo(() => {
     if (!p.admin) return [];
@@ -292,7 +292,7 @@ export function AppShell({
         {p.errors && <button type="button" className={`mp-btn h-8 px-3 ${path === '/errors' ? 'mp-btn-active' : ''}`} onClick={() => navigate('/errors')}>异常</button>}
         {p.datasets && <button type="button" className={`mp-btn h-8 px-3 ${isDatasetsOverviewMobile ? 'mp-btn-active' : ''}`} onClick={() => navigate('/datasets')}>数据中心</button>}
         {(p.samples || p.curate) && <button type="button" className={`mp-btn h-8 px-3 ${isCurationMobile ? 'mp-btn-active' : ''}`} onClick={() => navigate('/datasets?tab=curation')}>清洗</button>}
-        {p.datasets && <button type="button" className={`mp-btn h-8 px-3 ${isExportsMobile ? 'mp-btn-active' : ''}`} onClick={() => navigate('/datasets?tab=exports')}>导出</button>}
+        {p.dataset_release && <button type="button" className={`mp-btn h-8 px-3 ${isExportsMobile ? 'mp-btn-active' : ''}`} onClick={() => navigate('/datasets?tab=exports')}>导出</button>}
         {p.admin && <button type="button" className={`mp-btn h-8 px-3 ${isAdmin ? 'mp-btn-active' : ''}`} onClick={() => navigate('/admin/access')}>管理</button>}
       </nav>
 

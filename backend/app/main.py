@@ -19,6 +19,7 @@ import httpx
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import admin, auth, curation, datasets, diagnostics, mcp_routes, telemetry
+from app.core.concurrency import bind_raster_semaphore
 from app.core.config import Settings, get_settings
 from app.core.security import CSRF_HEADER, csrf_rejection_reason, safe_resolve_under
 from app.db.base import Base
@@ -141,7 +142,7 @@ async def _run_scheduler_tick(
     sync_releases: bool,
 ) -> None:
     # Imported lazily so module import order stays simple.
-    from app.services.dataset_service import sync_samples_dir
+    from app.services.dataset_curation import sync_samples_dir
     from app.services.telemetry_service import ingest_telemetry_dir
 
     session_factory = app.state.session_factory
@@ -284,21 +285,35 @@ class CsrfGuardMiddleware:
 
 
 class HeavyEndpointLimitMiddleware:
-    """Bound how many archive/aggregation requests run at once in this process."""
+    """Bound archive/aggregation concurrency and expose the raster semaphore."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = getattr(scope.get("app"), "state", None)
+        raster_sem: asyncio.Semaphore | None = getattr(state, "raster_sem", None)
+        with bind_raster_semaphore(raster_sem):
+            await self._dispatch(scope, receive, send, state)
+
+    async def _dispatch(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        state: Any,
+    ) -> None:
         path = str(scope.get("path") or "")
-        if scope["type"] != "http" or not _HEAVY_PATH_RE.match(path):
+        if not _HEAVY_PATH_RE.match(path):
             await self.app(scope, receive, send)
             return
         method = str(scope.get("method") or "").upper()
         if method != "POST" and _HEAVY_POST_ONLY_RE.match(path):
             await self.app(scope, receive, send)
             return
-        state = getattr(scope.get("app"), "state", None)
         sem: asyncio.Semaphore | None = getattr(state, "heavy_sem", None)
         if sem is None:
             await self.app(scope, receive, send)
@@ -333,6 +348,7 @@ def create_app(
         app.state.session_factory = session_factory
         app.state.settings = cfg
         app.state.heavy_sem = asyncio.Semaphore(_heavy_concurrency_limit(cfg))
+        app.state.raster_sem = asyncio.Semaphore(_heavy_concurrency_limit(cfg))
 
         # One shared upstream client for GitHub / GlitchTip / Feedback instead of a new
         # connection pool per request (tests inject their own mock transport client).

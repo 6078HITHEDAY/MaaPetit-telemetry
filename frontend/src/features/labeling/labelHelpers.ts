@@ -1,4 +1,4 @@
-import type { SegPolygon, YoloBox } from '../../api/types';
+import type { DatasetClassSpec, DatasetItem, SegPolygon, YoloBox } from '../../api/types';
 
 export interface StatusMeta {
   label: string;
@@ -23,6 +23,7 @@ export function getStatusMeta(status: string | undefined): StatusMeta {
 export const SOURCE_LABEL: Record<string, string> = {
   human: '人工标注',
   ai_mcp: 'AI 预标注',
+  preannotation: 'AI 预标注',
   rollback: '历史回滚',
 };
 
@@ -48,7 +49,22 @@ const PALETTE: ClassColorStyle[] = [
   { stroke: '#4F46E5', fill: 'rgba(79, 70, 229, 0.10)', fillActive: 'rgba(79, 70, 229, 0.22)', tagBg: '#4F46E5' },
 ];
 
-export function getClassColor(clsId: number): ClassColorStyle {
+export function getClassColor(clsId: number, classes?: DatasetClassSpec[]): ClassColorStyle {
+  if (classes && classes.length > 0) {
+    const spec = classes.find((c) => c.id === clsId);
+    if (spec && Array.isArray(spec.color) && spec.color.length >= 3) {
+      const [r, g, b] = spec.color;
+      const isDarkOrBg = r + g + b < 30;
+      if (!isDarkOrBg) {
+        return {
+          stroke: `rgb(${r}, ${g}, ${b})`,
+          fill: `rgba(${r}, ${g}, ${b}, 0.16)`,
+          fillActive: `rgba(${r}, ${g}, ${b}, 0.30)`,
+          tagBg: `rgb(${Math.round(r * 0.78)}, ${Math.round(g * 0.78)}, ${Math.round(b * 0.78)})`,
+        };
+      }
+    }
+  }
   const idx = Math.abs(Math.trunc(clsId)) % PALETTE.length;
   return PALETTE[idx];
 }
@@ -175,6 +191,40 @@ export function hitTestPolyVertex(
   return -1;
 }
 
+export function hitTestPolyEdge(
+  poly: SegPolygon,
+  localX: number,
+  localY: number,
+  tf: CanvasTransform,
+  tolerancePx = 8,
+): { afterIdx: number; normPt: [number, number]; sx: number; sy: number } | null {
+  const n = poly.points.length;
+  if (n < 3) return null;
+  let best: { afterIdx: number; dist: number; normPt: [number, number]; sx: number; sy: number } | null = null;
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly.points[i];
+    const [bx, by] = poly.points[(i + 1) % n];
+    const sax = tf.ox + ax * tf.drawW;
+    const say = tf.oy + ay * tf.drawH;
+    const sbx = tf.ox + bx * tf.drawW;
+    const sby = tf.oy + by * tf.drawH;
+    const dx = sbx - sax;
+    const dy = sby - say;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1) continue;
+    const t = Math.max(0.08, Math.min(0.92, ((localX - sax) * dx + (localY - say) * dy) / lenSq));
+    const px = sax + t * dx;
+    const py = say + t * dy;
+    const dist = Math.hypot(localX - px, localY - py);
+    if (dist <= tolerancePx && (!best || dist < best.dist)) {
+      const nx = Math.max(0, Math.min(1, (px - tf.ox) / Math.max(1, tf.drawW)));
+      const ny = Math.max(0, Math.min(1, (py - tf.oy) / Math.max(1, tf.drawH)));
+      best = { afterIdx: i, dist, normPt: [nx, ny], sx: px, sy: py };
+    }
+  }
+  return best ? { afterIdx: best.afterIdx, normPt: best.normPt, sx: best.sx, sy: best.sy } : null;
+}
+
 export function pointInPolygon(pt: [number, number], points: Array<[number, number]>): boolean {
   let inside = false;
   for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
@@ -250,4 +300,111 @@ export function mergePolygons(serverPolys: SegPolygon[], localPolys: SegPolygon[
     if (!dup) merged.push({ ...lp, points: lp.points.map(([x, y]) => [x, y] as [number, number]) });
   }
   return merged;
+}
+
+/**
+ * Clamp a translation delta against a polygon's overall bounding box so every vertex moves by the
+ * same rigid offset and dragging near canvas edges never distorts the polygon shape.
+ */
+export function translatePolygonPoints(
+  points: ReadonlyArray<readonly [number, number]>,
+  dx: number,
+  dy: number,
+): Array<[number, number]> {
+  if (points.length === 0) return [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const clampAxis = (delta: number, min: number, max: number): number => {
+    const lo = -min;
+    const hi = 1 - max;
+    if (lo > hi) return 0;
+    return Math.max(lo, Math.min(hi, delta));
+  };
+  const cdx = clampAxis(dx, minX, maxX);
+  const cdy = clampAxis(dy, minY, maxY);
+  return points.map(([x, y]) => [x + cdx, y + cdy] as [number, number]);
+}
+
+/**
+ * Translate a polygon rigidly for duplication. Prefers (+offset, +offset), falling back to
+ * -offset on any axis already flush against the right/bottom border so the clone stays intact.
+ */
+export function duplicatePolygonPoints(
+  points: ReadonlyArray<readonly [number, number]>,
+  offset = 0.015,
+): Array<[number, number]> {
+  if (points.length === 0) return [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const dx = 1 - maxX < 0.002 && minX >= offset ? -offset : offset;
+  const dy = 1 - maxY < 0.002 && minY >= offset ? -offset : offset;
+  return translatePolygonPoints(points, dx, dy);
+}
+
+/**
+ * Remove consecutive near-identical vertices (e.g. double-click jitter) as well as a trailing
+ * vertex that collapses onto the first vertex.
+ */
+export function dedupePolygonPoints(
+  points: ReadonlyArray<readonly [number, number]>,
+  minDist = 1e-4,
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const pt of points) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > minDist) {
+      out.push([pt[0], pt[1]]);
+    }
+  }
+  while (out.length > 1) {
+    const first = out[0];
+    const last = out[out.length - 1];
+    if (Math.hypot(last[0] - first[0], last[1] - first[1]) <= minDist) {
+      out.pop();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+export interface ItemLeaseClassification {
+  active: boolean;
+  owner: string;
+  otherUser: boolean;
+  otherTab: boolean;
+}
+
+/** Shared lock-lease classification for item rows, badges and active-item checks. */
+export function getItemLeaseState(
+  item: Pick<DatasetItem, 'lock_owner' | 'lock_session_id' | 'lock_expires_at'>,
+  meLogin: string,
+  clientSessionId: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): ItemLeaseClassification {
+  const owner = item.lock_owner || '';
+  const sid = item.lock_session_id || '';
+  const active = Boolean(owner && item.lock_expires_at && item.lock_expires_at > nowSeconds);
+  return {
+    active,
+    owner,
+    otherUser: Boolean(active && owner !== meLogin),
+    otherTab: Boolean(active && owner === meLogin && sid && sid !== clientSessionId),
+  };
 }

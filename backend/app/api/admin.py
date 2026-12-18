@@ -31,31 +31,34 @@ from app.db.models import (
     TelemetryIngestCheckpoint,
 )
 from app.db.session import get_db
-from app.mcp.tools import MCP_SCOPES
+from app.core.scopes import MCP_SCOPES
 from app.services.auth_service import (
+    create_invite_code,
     get_mcp_policy,
     get_roster_snapshot,
     import_candidates_recommended,
     list_access_requests,
+    list_invite_codes,
     list_mcp_tokens,
     mutate_roster,
     record_audit,
     require_permission,
     review_access_request,
+    revoke_invite_code,
     revoke_mcp_token,
     revoke_user_mcp_tokens,
     update_mcp_policy,
     update_mcp_token,
     update_repo_access_policy,
 )
-from app.services.dataset_service import (
-    import_legacy_datasets,
-    list_datasets,
+from app.services.dataset.datasets import list_datasets
+from app.services.dataset.leases import release_dataset_item
+from app.services.dataset_curation import (
     purge_quarantined_sample,
-    release_dataset_item,
     sync_samples_dir,
     triage_sample,
 )
+from app.services.dataset_legacy import import_legacy_datasets
 from app.services.feedback_service import FeedbackService
 from app.services.github_service import GitHubService
 from app.services.glitchtip_service import GlitchTipService
@@ -69,7 +72,7 @@ logger = logging.getLogger(__name__)
 # Catalog sections that back real security policy. They have dedicated, validated
 # admin flows (POST /api/admin/mcp, POST /api/admin/access) and must never be writable
 # through the generic catalog override endpoint, which would bypass every check.
-RESERVED_CATALOG_SECTIONS = frozenset({"rbac_policy", "mcp_policy"})
+RESERVED_CATALOG_SECTIONS = frozenset({"rbac_policy", "mcp_policy", "rbac_invite"})
 
 # A CSV cell starting with one of these is interpreted as a formula by spreadsheet apps.
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -118,13 +121,16 @@ def _audit_status_clause(db: AsyncSession, want_ok: bool) -> Any:
 
 
 class AccessMutateBody(BaseModel):
-    action: str  # set_tier | remove | block | unblock | sync_candidates | import_candidates | update_repo_policy
+    action: str  # set_tier | remove | block | unblock | sync_candidates | import_candidates | update_repo_policy | create_invite | revoke_invite
     login: str = ""
     github_id: int | None = None
     tier: str = ""
     note: str = ""
     auto_grant_repo_developers: bool | None = None
     repo_core_min_contributions: int | None = None
+    invite_code: str = ""
+    max_uses: int = 30
+    expires_in_days: int = 7
 
 
 class McpAdminBody(BaseModel):
@@ -184,7 +190,9 @@ async def admin_get_access(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
-    return await get_roster_snapshot(db, settings)
+    snap = await get_roster_snapshot(db, settings)
+    snap["invites"] = await list_invite_codes(db)
+    return snap
 
 
 @router.post("/access")
@@ -195,10 +203,35 @@ async def admin_mutate_access(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    if body.action == "create_invite":
+        ok, err, inv = await create_invite_code(
+            db,
+            actor=user["login"],
+            tier=body.tier or "contributor",
+            max_uses=body.max_uses,
+            expires_in_days=body.expires_in_days,
+            note=body.note,
+        )
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": err})
+        snap = await get_roster_snapshot(db, settings)
+        snap["invites"] = await list_invite_codes(db)
+        snap["created_invite"] = inv
+        return JSONResponse(status_code=200, content={"ok": True, **snap})
+
+    if body.action == "revoke_invite":
+        ok, err = await revoke_invite_code(db, code=body.invite_code, actor=user["login"])
+        if not ok:
+            return JSONResponse(status_code=400, content={"ok": False, "error": err})
+        snap = await get_roster_snapshot(db, settings)
+        snap["invites"] = await list_invite_codes(db)
+        return JSONResponse(status_code=200, content={"ok": True, **snap})
+
     if body.action == "sync_candidates":
         gh = GitHubService(settings, http_client=getattr(request.app.state, "http_client", None))
         sync_res = await gh.sync_repo_candidates(db)
         snap = await get_roster_snapshot(db, settings)
+        snap["invites"] = await list_invite_codes(db)
         snap["sync_result"] = sync_res
         return JSONResponse(status_code=200, content=snap)
 
@@ -211,11 +244,13 @@ async def admin_mutate_access(
             repo_core_min_contributions=body.repo_core_min_contributions,
         )
         snap = await get_roster_snapshot(db, settings)
+        snap["invites"] = await list_invite_codes(db)
         return JSONResponse(status_code=200, content={"ok": True, **snap})
 
     if body.action == "import_candidates":
         import_res = await import_candidates_recommended(db, settings, actor=user["login"])
         snap = await get_roster_snapshot(db, settings)
+        snap["invites"] = await list_invite_codes(db)
         snap["import_result"] = import_res
         return JSONResponse(status_code=200, content={"ok": True, **snap})
 
@@ -232,6 +267,7 @@ async def admin_mutate_access(
     if not ok:
         return JSONResponse(status_code=400, content={"ok": False, "error": err})
     snap = await get_roster_snapshot(db, settings)
+    snap["invites"] = await list_invite_codes(db)
     return JSONResponse(status_code=200, content={"ok": True, **snap})
 
 

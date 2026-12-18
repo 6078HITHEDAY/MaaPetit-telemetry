@@ -39,7 +39,7 @@ async def test_ingest_large_jsonl_processes_all_batches(test_env):
         for i in range(1200)
     ]
     content = "\n".join(lines) + "\n"
-    path.write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8", newline="\n")
 
     async with session_factory() as db:
         result = await ts.ingest_telemetry_dir(db, settings)
