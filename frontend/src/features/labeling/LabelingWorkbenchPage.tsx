@@ -28,6 +28,7 @@ import {
   useAutosave,
   useConflictResolution,
   useDraftActions,
+  useDraftRenderSnapshot,
   useDraftRuntime,
   useDraftSync,
 } from './workbench/draft';
@@ -101,7 +102,7 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
   const resolutionBlockedReason = lockedByOther ? 'lock' : statusViewOnly ? 'status' : null;
   const leaseHeld = activeItem ? session.isLeaseHeldFor(activeItem.id) : false;
 
-  draftRuntime.syncRenderSnapshot({
+  useDraftRenderSnapshot(draftRuntime, {
     activeItem, dataset, draft, isDirty, autoSave, lockedByOther, saveBlocked, needsRevalidation,
     leaseHeld, datasetId,
   });

@@ -11,6 +11,7 @@ import {
   useAnnotationMutations,
   useAutosave,
   useDraftActions,
+  useDraftRenderSnapshot,
   useDraftRuntime,
   useDraftSync,
 } from '..';
@@ -154,7 +155,7 @@ function Harness({
   const qc = useQueryClient();
   const state = useWorkbenchState(item.id);
   const runtime = useDraftRuntime('sid');
-  runtime.syncRenderSnapshot({
+  useDraftRenderSnapshot(runtime, {
     activeItem: item,
     dataset: DATASET,
     draft: state.draft,

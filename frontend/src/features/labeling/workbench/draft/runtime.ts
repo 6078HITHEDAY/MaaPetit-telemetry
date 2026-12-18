@@ -43,8 +43,8 @@ export interface DraftRuntime {
   /** Monotonic activation generation; bumped whenever the active dataset/item key changes. */
   activationEpochRef: MutableRefObject<number>;
   access: DraftAccess;
-  /** Keep render-derived values in refs for detached saves and event handlers. */
-  syncRenderSnapshot: (snapshot: DraftRenderSnapshot) => void;
+  /** Apply render-derived values in a layout effect for detached saves and event handlers. */
+  applyRenderSnapshot: (snapshot: DraftRenderSnapshot) => void;
   /** Adopt a server-side annotation version reported by claim/lease flows. */
   noteServerVersion: (itemId: number, version: number, mode: 'max' | 'set') => void;
 }
@@ -131,16 +131,14 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
     [],
   );
 
-  // Render-derived values are applied in a layout effect (never mutated during render) so the
-  // refs reflect the latest committed snapshot before any passive effect or event handler runs.
-  // The caller stages the snapshot during render; when the activation key changes we force one
-  // synchronous re-render so render-time readers (e.g. conflict epoch capture) observe the new
-  // epoch in the same commit.
-  const pendingSnapshotRef = useRef<DraftRenderSnapshot | null>(null);
+  // Render-derived values are applied by useDraftRenderSnapshot in a layout effect (never
+  // mutated during render) so refs reflect the latest committed snapshot before any passive
+  // effect or event handler runs. When the activation key changes we force one synchronous
+  // re-render so render-time readers (e.g. conflict epoch capture) observe the new epoch.
   const [, setSnapshotSyncTick] = useState(0);
 
   const applyRenderSnapshot = useCallback(
-    (snapshot: DraftRenderSnapshot): boolean => {
+    (snapshot: DraftRenderSnapshot) => {
       const activeId = snapshot.activeItem?.id ?? null;
       const activationKey = `${snapshot.datasetId}\u0000${activeId ?? ''}`;
       let activationChanged = false;
@@ -172,23 +170,12 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
         datasetId: snapshot.datasetId,
         status: snapshot.activeItem?.status || '',
       };
-      return activationChanged;
+      if (activationChanged) {
+        setSnapshotSyncTick((tick) => tick + 1);
+      }
     },
     [clientSessionId],
   );
-
-  const syncRenderSnapshot = useCallback((snapshot: DraftRenderSnapshot) => {
-    pendingSnapshotRef.current = snapshot;
-  }, []);
-
-  useLayoutEffect(() => {
-    const snapshot = pendingSnapshotRef.current;
-    pendingSnapshotRef.current = null;
-    if (!snapshot) return;
-    if (applyRenderSnapshot(snapshot)) {
-      setSnapshotSyncTick((tick) => tick + 1);
-    }
-  });
 
   const noteServerVersion = useCallback((itemId: number, version: number, mode: 'max' | 'set') => {
     const currentId = loadedItemRef.current?.id ?? null;
@@ -216,7 +203,17 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
     latestSaveRef,
     activationEpochRef,
     access,
-    syncRenderSnapshot,
+    applyRenderSnapshot,
     noteServerVersion,
   };
+}
+
+/** Apply the latest render-derived snapshot to runtime refs after commit (never during render). */
+export function useDraftRenderSnapshot(
+  runtime: Pick<DraftRuntime, 'applyRenderSnapshot'>,
+  snapshot: DraftRenderSnapshot,
+) {
+  useLayoutEffect(() => {
+    runtime.applyRenderSnapshot(snapshot);
+  });
 }

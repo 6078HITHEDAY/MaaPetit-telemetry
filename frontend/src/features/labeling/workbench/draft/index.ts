@@ -1,4 +1,4 @@
-export { useDraftRuntime } from './runtime';
+export { useDraftRuntime, useDraftRenderSnapshot } from './runtime';
 export type { DraftAccess, DraftRenderSnapshot, DraftRuntime } from './runtime';
 export { useDraftSync } from './useDraftSync';
 export { useDraftActions } from './useDraftActions';

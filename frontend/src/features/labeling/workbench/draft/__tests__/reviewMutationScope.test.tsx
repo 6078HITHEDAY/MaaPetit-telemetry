@@ -6,7 +6,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetInfo, DatasetItem } from '../../../../../api/types';
 import type { LeasePhase, WorkbenchLease, WorkbenchState } from '../../session';
-import { useDraftRuntime } from '..';
+import { useDraftRenderSnapshot, useDraftRuntime } from '..';
 import type { DraftRuntime } from '../runtime';
 import { useAnnotationMutations } from '../useAnnotationMutations';
 import { getErrorScope } from '../conflict';
@@ -133,7 +133,7 @@ function Harness({
 }: HarnessProps) {
   const qc = useQueryClient();
   const runtime = useDraftRuntime('sid');
-  runtime.syncRenderSnapshot({
+  useDraftRenderSnapshot(runtime, {
     activeItem: item,
     dataset: DATASET,
     draft: EMPTY_DRAFT,

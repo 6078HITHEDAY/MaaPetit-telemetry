@@ -8,7 +8,7 @@ import type { DatasetInfo, DatasetItem, SegPolygon } from '../../../../../api/ty
 import type { WorkbenchLease, WorkbenchState } from '../../session';
 import type { ConflictIntent, ConflictModalState, LabelState } from '../../types';
 import { useConflictResolution } from '../useConflictResolution';
-import { useDraftRuntime } from '../runtime';
+import { useDraftRenderSnapshot, useDraftRuntime } from '../runtime';
 
 const DATASET: DatasetInfo = {
   id: 'ds1',
@@ -77,7 +77,7 @@ function useHarness({
   onReviewAdvance,
 }: HarnessOptions) {
   const runtime = useDraftRuntime('sid');
-  runtime.syncRenderSnapshot({
+  useDraftRenderSnapshot(runtime, {
     activeItem: item,
     dataset: DATASET,
     draft,

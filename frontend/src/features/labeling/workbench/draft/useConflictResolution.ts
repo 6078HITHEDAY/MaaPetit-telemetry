@@ -133,7 +133,7 @@ export function useConflictResolution({
 
   // A conflict modal opened on a previous activation of the same item must not remain open after
   // any activation change (including A->B and A->B->A). Capture the current epoch during render so
-  // the effect re-runs when syncRenderSnapshot bumps the ref in the parent render.
+  // the effect re-runs when useDraftRenderSnapshot applies the new epoch after commit.
   const renderActivationEpoch = activationEpochRef.current;
   useEffect(() => {
     if (

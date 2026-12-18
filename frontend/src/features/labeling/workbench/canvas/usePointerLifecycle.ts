@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type React from 'react';
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
@@ -109,7 +109,9 @@ export function usePointerLifecycle({
     finishGesture(d, { restoreDraft: true, blocked: false });
   };
   const cancelActiveDragRef = useRef(cancelActiveDrag);
-  cancelActiveDragRef.current = cancelActiveDrag;
+  useLayoutEffect(() => {
+    cancelActiveDragRef.current = cancelActiveDrag;
+  });
 
   // Read-only/lease loss or an item switch mid-gesture must cancel the active drag and
   // drop pending multi-click drawing state so a later pointermove/pointerup cannot mutate or
