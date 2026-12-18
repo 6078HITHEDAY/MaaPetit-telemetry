@@ -140,27 +140,51 @@ pnpm dev
 
 开发服务器默认运行在 `http://127.0.0.1:5178`，并将 `/api`、`/auth`、`/mcp`、`/health` 代理至 `http://127.0.0.1:19426`。
 
-## Docker Compose 部署
+## 容器部署（Docker Compose / Podman Compose）
+
+`docker-compose.yml` 与 `backend/Dockerfile` 同时兼容 **Docker Compose v2** 与 **Podman Compose**（建议 `podman-compose >= 1.2.0`，旧版对 `env_file` 对象语法与 `service_completed_successfully` 支持不完整）。在仓库根目录准备配置与 `.env` 后启动：
 
 ```bash
+cp backend/.env.example .env                 # 将 POSTGRES_PASSWORD 替换为强密码
+openssl rand -hex 32                         # 生成随机密钥并填入 .env 的 MP_SESSION_SECRET
 cp backend/config.example.json config.json   # 填写真实配置（同步 database_url 与 .env 的 POSTGRES_*）
-cat > .env <<EOF
-POSTGRES_PASSWORD=maapetit
-MP_SESSION_SECRET=$(openssl rand -hex 32)
-EOF
 
+# Docker Compose v2
 docker compose up -d --build
+
+# Podman Compose
+podman compose up -d --build
 ```
 
-> 公网部署请将 `POSTGRES_PASSWORD` 替换为强密码，并同步修改 `config.json` 的 `database_url` 或通过 `MP_DATABASE_URL` 覆盖；`.env` 位于仓库根目录，用于 Compose 替换 `POSTGRES_*`，同时通过 `docker-compose.yml` 的 `env_file`（`required: false`，可省略）整体传入 `backend` 容器（因此 `.env` 中定义的 `MP_*` 均会生效；未定义的变量不会以空字符串覆盖 `config.json`）。不创建 `.env` 而直接由宿主机 / systemd 环境变量注入 `POSTGRES_*` 与 `MP_*` 同样可启动。若需设置 `MP_CORS_ORIGINS`，请在 `.env` 中写成 JSON 数组格式。
+也可以单独构建镜像或查看状态与日志：
+
+```bash
+# 单独构建后端（含前端静态产物）镜像
+docker build -f backend/Dockerfile -t maapetit-telemetry-backend:local .
+podman build -f backend/Dockerfile -t maapetit-telemetry-backend:local .
+
+# 常用运维命令（将 docker compose 替换为 podman compose 即可用于 Podman）
+docker compose ps
+docker compose logs -f backend
+docker compose down        # 停止并移除容器，保留命名数据卷
+```
+
+> **环境变量与密钥**：
+> - `.env` 中的 `MP_SESSION_SECRET` 为必填项（`docker-compose.yml` 通过 `${MP_SESSION_SECRET:?…}` 校验）。`backend/.env.example` 已取消注释该行但使用占位值 `replace-with-64-hex-random-secret`（在非本地 `public_origin` 下会安全拒绝启动）；部署前请务必替换为 `openssl rand -hex 32` 生成的随机值。
+> - 公网部署请将 `POSTGRES_PASSWORD` 替换为 URL 安全的强密码（如需包含 `@ : / ? # % &` 等保留字符，请百分号编码并通过 `docker-compose.override.yml` 为 `migrate` 与 `backend` 覆盖 `MP_DATABASE_URL`），并同步更新 `config.json` 中的 `database_url` 或通过 `MP_DATABASE_URL` 覆盖。
+> - 根目录 `.env` 用于替换 `POSTGRES_*` / `MP_SESSION_SECRET` / `CONFIG_MOUNT_OPTS`，并通过 `docker-compose.yml` 的 `env_file`（`required: false`，可省略）传入 `backend` 容器；`docker-compose.yml` 中 `environment` 显式声明的项（如 `MP_HOST`、`MP_PORT`、`MP_DATABASE_URL`、`MP_SESSION_SECRET`、`CONFIG_PATH`、`MP_STATIC_DIR`、`FORWARDED_ALLOW_IPS`）优先级高于 `env_file`，未在两者中设置的变量不会以空字符串覆盖 `config.json`。也可不创建 `.env`，直接由宿主机 / systemd 环境变量注入。若需设置 `MP_CORS_ORIGINS`，请写成 JSON 数组格式。
 >
-> `backend` 容器以非 root UID `10001` 运行，而 `./config.json` 以只读方式挂载进容器：请确保该文件对 UID `10001` 可读（例如 `chown 10001 ./config.json && chmod 600 ./config.json` 或 `chmod 644 ./config.json`），不要保留仅 root 可读的 `0600` 权限，否则后端启动会因读取配置失败报 `PermissionError`。`telemetry_storage` 数据卷已由镜像创建为 UID `10001` 可写。
+> **SELinux 主机与文件权限**：
+> - `docker-compose.yml` 默认对 `config.json` 挂载使用 `:ro`，兼容 Docker 及非 SELinux 主机且支持多副本扩展。在启用 SELinux 的 Podman 主机（如 Fedora / RHEL）上，可在 `.env` 中设置 `CONFIG_MOUNT_OPTS=ro,z` 启用共享标签（请勿使用私有 `:ro,Z`，避免多副本冲突）。
+> - `backend` 容器以非 root UID `10001` 运行，而 `./config.json` 以只读方式挂载进容器：请确保该文件对 UID `10001` 可读（例如 `chown 10001 ./config.json && chmod 600 ./config.json` 或 `chmod 644 ./config.json`；rootless Podman 下可使用 `podman unshare chown 10001:10001 ./config.json`），不要保留仅 root 可读的 `0600` 权限，否则后端启动会因读取配置失败报 `PermissionError`。`telemetry_storage` 数据卷已由镜像创建为 UID `10001` 可写。
+>
+> **镜像构建与上下文隔离**：`backend/Dockerfile` 与 `docker-compose.yml` 均使用完全限定镜像名 `docker.io/library/...`（避免 Podman 无默认 registry 搜索表时的解析失败），构建上下文统一复用 `.dockerignore`（Docker 与 Podman/Buildah 共用），递归排除 `.env`、`config.json`、运行时 `data` 目录（保留静态目录 `backend/app/data`）、`.db`、`.zip` 等本地文件。
 
 编排包含三个服务：
 
-- `postgres`：PostgreSQL 16，数据持久化到 `pg_data` 卷。
+- `postgres`：PostgreSQL 16（`docker.io/library/postgres:16-alpine`），数据持久化到 `pg_data` 卷。
 - `migrate`：一次性运行 `alembic upgrade head`，成功后退出。
-- `backend`：构建前端静态产物后由 FastAPI 统一托管，监听 `127.0.0.1:19426`，以 UID `10001` 运行，运行时业务数据挂载到 `telemetry_storage` 卷；挂载的 `config.json` 需对该 UID 可读。
+- `backend`：基于 `backend/Dockerfile` 构建前端静态产物后由 FastAPI 统一托管，监听 `127.0.0.1:19426`，以 UID `10001` 运行，运行时业务数据挂载到 `telemetry_storage` 卷；挂载的 `config.json` 需对该 UID 可读。
 
 启动后访问 `http://127.0.0.1:19426/`（前端）与 `http://127.0.0.1:19426/health`。通过 `CONFIG_PATH` 或 `MP_*` 环境变量可覆盖配置；若代理服务需要传递 `X-Forwarded-*`，请为后端设置合适的 `FORWARDED_ALLOW_IPS`。
 
