@@ -3,6 +3,7 @@ import type React from 'react';
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { DragStateOrNull } from '../types';
+import type { BrushPainting } from './useBrushPainting';
 import type { ShapeEditing } from './useShapeEditing';
 import { applyDragTransform, updateCreateBoxDrag } from './interaction/drawHandlers';
 import { resolveHover } from './interaction/editHandlers';
@@ -21,7 +22,7 @@ export function useCanvasRefs() {
 
 export type CanvasRefs = ReturnType<typeof useCanvasRefs>;
 
-/** Canvas pointer interactions shared symmetrically by YOLO (box) and Seg (polygon) modes. */
+/** Canvas pointer interactions shared symmetrically by YOLO (box) and Seg (polygon/brush) modes. */
 export function usePointerInteraction({
   state,
   dragRef,
@@ -30,6 +31,7 @@ export function usePointerInteraction({
   lockedByOther,
   canvasReady,
   editing,
+  brush,
   drawCanvas,
   activeItemId,
 }: {
@@ -40,6 +42,7 @@ export function usePointerInteraction({
   lockedByOther: boolean;
   canvasReady: boolean;
   editing: ShapeEditing;
+  brush: BrushPainting;
   drawCanvas: () => void;
   activeItemId: number | null;
 }) {
@@ -74,12 +77,14 @@ export function usePointerInteraction({
     hiddenKeys,
     lockedKeys,
     selectedTarget,
+    activeItemId,
   };
 
   const lifecycle = usePointerLifecycle({
     state,
     dragRef,
     draftAccess,
+    brush,
     drawCanvas,
     activeItemId,
     lockedByOther,
@@ -96,6 +101,7 @@ export function usePointerInteraction({
     state,
     dragRef,
     editing,
+    brush,
     hitCtx,
     lifecycle,
     activeItemId,
@@ -123,6 +129,10 @@ export function usePointerInteraction({
         return;
       }
       if (!info) return;
+      if (d.kind === 'brush-stroke') {
+        brush.continueStroke(info.norm);
+        return;
+      }
       if (d.kind === 'create-box') {
         updateCreateBoxDrag(d, info.norm, e.clientX, e.clientY);
         drawCanvas();
@@ -160,6 +170,11 @@ export function usePointerInteraction({
     }
 
     if (d.kind === 'pan') {
+      setCanvasCursor(cursorForTool());
+      return;
+    }
+    if (d.kind === 'brush-stroke') {
+      brush.endStroke();
       setCanvasCursor(cursorForTool());
       return;
     }

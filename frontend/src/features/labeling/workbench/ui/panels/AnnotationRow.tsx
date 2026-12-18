@@ -12,14 +12,14 @@ function isAnnotationRowInteractiveTarget(target: EventTarget | null): boolean {
 
 export interface AnnotationRowProps {
   target: ShapeTarget;
-  shapeNoun: '多边形' | '目标框';
+  shapeNoun: '多边形' | '画笔区域' | '目标框';
   rowKey: string;
   ariaLabel: string;
   title: string;
   titleAttr?: string;
   subtitle?: string;
   subtitleTitle?: string;
-  subtitleIcon?: 'shapes';
+  subtitleIcon?: 'shapes' | 'brush';
   colorTagBg: string;
   isSelected: boolean;
   isHidden: boolean;
@@ -39,7 +39,7 @@ export interface AnnotationRowProps {
   onDelete: (target: ShapeTarget) => void;
 }
 
-/** Shared row presentation for polygon/box entries in the annotation list. */
+/** Shared row presentation for polygon/brush/box entries in the annotation list. */
 export function AnnotationRow({
   target,
   shapeNoun,

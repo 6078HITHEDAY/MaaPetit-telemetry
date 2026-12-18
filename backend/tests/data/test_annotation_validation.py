@@ -85,14 +85,14 @@ def test_polygon_region_ids_unique_and_legacy_missing_ids():
     assert all("id" not in p for p in legacy_polys)
 
     clean_polys = validate_polygons([poly("shared-id")], {1})
-    validate_region_ids(clean_polys)
-    validate_region_ids(legacy_polys)
+    validate_region_ids(clean_polys, [])
+    validate_region_ids(legacy_polys, [])
 
     # Invalid ids are also rejected by the global uniqueness helper.
     with pytest.raises(ValueError):
-        validate_region_ids([{"id": ""}])
+        validate_region_ids([{"id": ""}], [])
     with pytest.raises(ValueError):
-        validate_region_ids([{"id": "bad id"}])
+        validate_region_ids([{"id": "bad id"}], [])
 
 
 def test_annotation_class_ids_require_json_integers():

@@ -48,6 +48,8 @@ describe('ShortcutsModal', () => {
       <ShortcutsModal open onClose={vi.fn()} isSeg={true} />,
     );
     expect(getByText('画区域模式')).toBeTruthy();
+    expect(getByText('画笔模式')).toBeTruthy();
+    expect(getByText('橡皮模式（只擦所选画笔）')).toBeTruthy();
     expect(getByText('M')).toBeTruthy();
     expect(getByText('切换 Seg 掩码')).toBeTruthy();
     expect(getByText('点击多边形边')).toBeTruthy();

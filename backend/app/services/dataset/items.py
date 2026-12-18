@@ -30,11 +30,28 @@ DEFAULT_ITEM_WIDTH = 1280
 DEFAULT_ITEM_HEIGHT = 720
 
 
-def effective_item_dimensions(item: DatasetItem) -> tuple[int, int]:
+def effective_item_dimensions(
+    item: DatasetItem, brush_masks: list[dict[str, Any]] | None = None
+) -> tuple[int, int]:
     """Resolve item pixel dimensions for rasterization and export.
 
-    Zero/missing item dimensions fall back to the historical 1280x720 canvas.
+    Segmentation brush masks carry their own authoritative dimensions and are
+    used when present; otherwise zero/missing item dimensions fall back to the
+    historical 1280x720 canvas (matching the former
+    ``mutations._seg_raster_dimensions`` rule).
     """
+    if brush_masks:
+        first = brush_masks[0]
+        if isinstance(first, dict) and isinstance(first.get("mask"), dict):
+            mask = first["mask"]
+            try:
+                mask_w = int(mask["width"])
+                mask_h = int(mask["height"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            else:
+                if mask_w > 0 and mask_h > 0:
+                    return mask_w, mask_h
     width = int(item.width) if item.width and int(item.width) > 0 else 0
     height = int(item.height) if item.height and int(item.height) > 0 else 0
     return width or DEFAULT_ITEM_WIDTH, height or DEFAULT_ITEM_HEIGHT
@@ -70,6 +87,8 @@ def _serialize_item_payload(
         "box_count": len(ann.boxes) if ann else 0,
         "polygons": ann.polygons if ann else [],
         "polygon_count": len(ann.polygons) if ann else 0,
+        "brush_masks": (ann.brush_masks or []) if ann else [],
+        "brush_count": len(ann.brush_masks or []) if ann else 0,
         "annotation_version": int(
             getattr(item, "annotation_version", 0) or (ann.version if ann else 0)
         ),

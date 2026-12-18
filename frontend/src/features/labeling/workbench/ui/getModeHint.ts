@@ -16,6 +16,7 @@ export interface ModeHintContext {
   leaseInvalid: boolean;
   isSeg: boolean;
   tool: ToolMode;
+  brushSize: number;
 }
 
 const PAN_SUFFIX = ' · Shift/Alt+拖拽可平移画布';
@@ -35,6 +36,7 @@ export function getModeHint({
   leaseInvalid,
   isSeg,
   tool,
+  brushSize,
 }: ModeHintContext): string {
   if (activeItem?.status === 'approved') {
     return `只读模式：样本已通过，仅可查看标注${PAN_SUFFIX}`;
@@ -69,9 +71,15 @@ export function getModeHint({
   }
   if (isSeg) {
     if (tool === 'draw') {
-      return '画区域模式：左键逐点描边，点起点或双击/Enter 闭合 · Backspace 退一点 · E 编辑';
+      return '画区域模式：左键逐点描边，点起点或双击/Enter 闭合 · Backspace 退一点 · B 画笔 · E 编辑';
     }
-    return '编辑模式：拖拽顶点/框体移动；选中多边形边点击插点；Alt+点击顶点删除(≥3)；Shift/Alt+拖拽平移 · W 画区域';
+    if (tool === 'brush') {
+      return `画笔模式：选中未锁定的可见画笔区域时继续绘制，否则新建区域 · 大小 ${brushSize}px ([ / ]) · Shift+E 橡皮 · Shift+1 1:1`;
+    }
+    if (tool === 'eraser') {
+      return `橡皮模式：仅擦除当前选中的未锁定画笔区域 · 大小 ${brushSize}px ([ / ]) · B 画笔`;
+    }
+    return '编辑模式：拖拽顶点/框体移动；选中多边形边点击插点；Alt+点击顶点删除(≥3)；Shift/Alt+拖拽平移 · W 画区域 · B 画笔';
   }
   return tool === 'draw'
     ? '画框模式：按住拖拽或两次点击画框 · E 切换编辑 · Shift/Alt+拖拽平移 · A/D 切图 · Space 通过'

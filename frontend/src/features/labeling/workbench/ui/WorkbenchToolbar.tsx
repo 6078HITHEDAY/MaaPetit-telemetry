@@ -13,6 +13,7 @@ export function WorkbenchToolbar({
   isDirty,
   hasActiveItem,
   hasSelection,
+  brushSize,
   submitPending,
   reviewPending,
   showMaskOverlay,
@@ -21,6 +22,9 @@ export function WorkbenchToolbar({
   onClaimNext,
   onSelectDrawTool,
   onSelectEditTool,
+  onSelectBrushTool,
+  onSelectEraserTool,
+  onBrushSizeChange,
   onSave,
   onVerify,
   onDuplicate,
@@ -43,6 +47,7 @@ export function WorkbenchToolbar({
   isDirty: boolean;
   hasActiveItem: boolean;
   hasSelection: boolean;
+  brushSize: number;
   submitPending: boolean;
   reviewPending: boolean;
   showMaskOverlay: boolean;
@@ -51,6 +56,9 @@ export function WorkbenchToolbar({
   onClaimNext: () => void;
   onSelectDrawTool: () => void;
   onSelectEditTool: () => void;
+  onSelectBrushTool: () => void;
+  onSelectEraserTool: () => void;
+  onBrushSizeChange: (size: number) => void;
   onSave: () => void;
   onVerify: () => void;
   onDuplicate: () => void;
@@ -104,6 +112,53 @@ export function WorkbenchToolbar({
         active={!editBlocked && tool === 'edit'}
         onClick={onSelectEditTool}
       />
+      {isSeg && (
+        <>
+          <RailButton
+            icon="brush"
+            label="画笔"
+            shortcut="B"
+            disabled={editBlocked}
+            active={!editBlocked && tool === 'brush'}
+            onClick={onSelectBrushTool}
+          />
+          <RailButton
+            icon="eraser"
+            label="橡皮"
+            shortcut="Shift+E"
+            disabled={editBlocked}
+            active={!editBlocked && tool === 'eraser'}
+            onClick={onSelectEraserTool}
+          />
+          <div
+            className="w-[60px] flex flex-col items-center gap-0.5 rounded-[8px] bg-[var(--surface)] py-1 text-[10px] text-[var(--text-2)]"
+            aria-label="画笔大小"
+            title="画笔大小（自然像素，[ / ] 调整）"
+          >
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className="w-4 h-4 leading-none rounded hover:bg-[var(--surface-2)] cursor-pointer"
+                aria-label="减小画笔"
+                onClick={() => onBrushSizeChange(Math.max(1, brushSize - 2))}
+              >
+                −
+              </button>
+              <span className="mono w-6 text-center text-[11px] text-[var(--text)]">{brushSize}</span>
+              <button
+                type="button"
+                className="w-4 h-4 leading-none rounded hover:bg-[var(--surface-2)] cursor-pointer"
+                aria-label="增大画笔"
+                onClick={() => onBrushSizeChange(Math.min(100, brushSize + 2))}
+              >
+                +
+              </button>
+            </div>
+            <span>画笔 px</span>
+          </div>
+        </>
+      )}
+
       <div className="w-10 h-px bg-[var(--line)] my-1" />
 
       <RailButton

@@ -6,7 +6,7 @@ import type { DraftRuntime } from './runtime';
 export interface DetachedFlushDeps {
   runtime: Pick<
     DraftRuntime,
-    'latestSaveRef' | 'loadedItemRef' | 'unloadKeepaliveSentRef'
+    'latestSaveRef' | 'loadedItemRef' | 'strokeActiveRef' | 'unloadKeepaliveSentRef'
   >;
   session: Pick<WorkbenchLease, 'releaseKeepalive' | 'isLeaseHeldFor'>;
   saveDraftDetached: (opts: SaveDraftDetachedOptions, expectedItemId?: number) => boolean;
@@ -14,7 +14,7 @@ export interface DetachedFlushDeps {
 
 /** Tab lifecycle flush helpers (hide / unload keepalive / route leave) extracted from `useAutosave`. */
 export function useDetachedFlush({ runtime, session, saveDraftDetached }: DetachedFlushDeps) {
-  const { latestSaveRef, loadedItemRef, unloadKeepaliveSentRef } = runtime;
+  const { latestSaveRef, loadedItemRef, strokeActiveRef, unloadKeepaliveSentRef } = runtime;
   const { releaseKeepalive, isLeaseHeldFor } = session;
 
   // Tab hidden: background-save and keep the lease + version in sync. Prefer keepalive so a later
@@ -29,6 +29,7 @@ export function useDetachedFlush({ runtime, session, saveDraftDetached }: Detach
   );
 
   const flushOnHide = useCallback(() => {
+    if (strokeActiveRef.current) return;
     // Prefer a keepalive request so a subsequent unload cannot kill it mid-flight; saveDraftDetached
     // falls back to a regular fetch when the body exceeds the 64KiB keepalive limit.
     if (saveDraftDetached({ keepalive: true, keepLock: true, fallbackOnTooLarge: true })) return;
@@ -51,12 +52,14 @@ export function useDetachedFlush({ runtime, session, saveDraftDetached }: Detach
     latestSaveRef,
     snapshotMatchesLoaded,
     isLeaseHeldFor,
+    strokeActiveRef,
   ]);
 
   // Page unload / component teardown: fire-and-forget, must survive the document.
   const flushKeepalive = useCallback(
     (opts: { onlyIfUnacked?: boolean } = {}) => {
-        if (opts.onlyIfUnacked && unloadKeepaliveSentRef.current) return;
+      if (strokeActiveRef.current) return;
+      if (opts.onlyIfUnacked && unloadKeepaliveSentRef.current) return;
       const markSent = () => {
         if (!opts.onlyIfUnacked) return;
         // pagehide and beforeunload both fire for one unload; remember we already flushed so the
@@ -99,6 +102,7 @@ export function useDetachedFlush({ runtime, session, saveDraftDetached }: Detach
       snapshotMatchesLoaded,
       unloadKeepaliveSentRef,
       isLeaseHeldFor,
+      strokeActiveRef,
     ],
   );
 
@@ -108,7 +112,8 @@ export function useDetachedFlush({ runtime, session, saveDraftDetached }: Detach
   // a newly activated item.
   const flushOnLeaveFor = useCallback(
     (expectedItemId: number, expectedDatasetId: string) => {
-        const snap = latestSaveRef.current;
+      if (strokeActiveRef.current) return;
+      const snap = latestSaveRef.current;
       if (snap.itemId !== expectedItemId || snap.datasetId !== expectedDatasetId) return;
       if (saveDraftDetached({ keepalive: false, keepLock: false }, expectedItemId)) return;
       const s = latestSaveRef.current;
@@ -128,6 +133,7 @@ export function useDetachedFlush({ runtime, session, saveDraftDetached }: Detach
       saveDraftDetached,
       snapshotMatchesLoaded,
       isLeaseHeldFor,
+      strokeActiveRef,
     ],
   );
 

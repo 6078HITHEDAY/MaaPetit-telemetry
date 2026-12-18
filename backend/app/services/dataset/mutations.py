@@ -40,7 +40,9 @@ from app.services.dataset.locking import (
 )
 from app.services.imaging import (
     rasterize_polygons_to_mask,
+    validate_brush_masks,
     validate_polygons,
+    validate_region_ids,
     validate_yolo_boxes,
 )
 
@@ -127,9 +129,13 @@ def _mask_temp_path(
 
 def _validate_submission_payload(
     ds: Dataset,
+    item_w: int,
+    item_h: int,
+    existing_ann: Annotation | None,
     boxes: list[dict[str, Any]] | None,
     polygons: list[dict[str, Any]] | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    brush_masks: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     # Distinguish "not supplied" from a falsy non-list (`""`, `{}`, `0`, `False`):
     # `boxes or []` used to turn those into an empty list and silently wipe the
     # item's existing annotations instead of rejecting the malformed payload.
@@ -137,6 +143,8 @@ def _validate_submission_payload(
         raise ValueError("boxes must be a list")
     if polygons is not None and not isinstance(polygons, list):
         raise ValueError("polygons must be a list")
+    if brush_masks is not None and not isinstance(brush_masks, list):
+        raise ValueError("brush_masks must be a list")
 
     valid_cls = _valid_class_ids(ds)
     clean_boxes = (
@@ -149,7 +157,32 @@ def _validate_submission_payload(
         if ds.task_type == "seg"
         else []
     )
-    return clean_boxes, clean_polys
+    if ds.task_type == "seg":
+        if brush_masks is None:
+            raw_brush = list(existing_ann.brush_masks or []) if existing_ann else []
+        else:
+            raw_brush = brush_masks
+        clean_brush_masks = validate_brush_masks(
+            raw_brush,
+            valid_cls,
+            item_width=item_w,
+            item_height=item_h,
+        )
+    else:
+        if brush_masks:
+            raise ValueError(
+                "brush_masks are only supported for segmentation datasets"
+            )
+        clean_brush_masks = validate_brush_masks(
+            [],
+            valid_cls,
+            item_width=item_w,
+            item_height=item_h,
+        )
+    # Stable region ids are one annotation-wide namespace: a polygon and a
+    # brush mask cannot share an id, including preserved existing brushes.
+    validate_region_ids(clean_polys, clean_brush_masks)
+    return clean_boxes, clean_polys, clean_brush_masks
 
 
 def _valid_class_ids(ds: Dataset) -> set[int]:
@@ -162,6 +195,7 @@ def _assert_clean_classes_valid(
     ds: Dataset,
     clean_boxes: list[dict[str, Any]],
     clean_polys: list[dict[str, Any]],
+    clean_brush_masks: list[dict[str, Any]],
 ) -> None:
     """Re-check every referenced class id against the locked dataset schema.
 
@@ -174,6 +208,7 @@ def _assert_clean_classes_valid(
     for label, rows in (
         ("box", clean_boxes),
         ("polygon", clean_polys),
+        ("brush_mask", clean_brush_masks),
     ):
         for i, row in enumerate(rows):
             cls_id = row.get("cls") if isinstance(row, dict) else None
@@ -181,9 +216,22 @@ def _assert_clean_classes_valid(
                 raise ValueError(f"{label}[{i}] unknown class id {cls_id}")
 
 
-def _seg_raster_dimensions(item: DatasetItem) -> tuple[int, int]:
-    """Raster size for the segmentation mask: item dimensions or 1280x720."""
-    return effective_item_dimensions(item)
+def _positive_item_dims(item: DatasetItem) -> tuple[int, int]:
+    width = int(item.width) if item.width and int(item.width) > 0 else 0
+    height = int(item.height) if item.height and int(item.height) > 0 else 0
+    return width, height
+
+
+def _seg_raster_dimensions(
+    item: DatasetItem, brush_masks: list[dict[str, Any]]
+) -> tuple[int, int]:
+    """Raster size for the composite mask: brush dimensions when present.
+
+    Validated brushes already match known item dimensions; when an item has no
+    recorded dimensions the mask's own dimensions become the raster size,
+    otherwise zero/missing item dimensions fall back to 1280x720.
+    """
+    return effective_item_dimensions(item, brush_masks)
 
 
 async def _version_conflict_response(
@@ -214,6 +262,7 @@ async def submit_annotation(
     source: str = "human",
     boxes: list[dict[str, Any]] | None = None,
     polygons: list[dict[str, Any]] | None = None,
+    brush_masks: list[dict[str, Any]] | None = None,
     model_hint: str = "",
     confidence: float | None = None,
     note: str = "",
@@ -265,11 +314,20 @@ async def submit_annotation(
     except ValueError as exc:
         return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
 
+    item_w, item_h = _positive_item_dims(item)
+    peek_ann_id = item.current_annotation_id
+    existing_ann = (
+        await db.get(Annotation, peek_ann_id) if peek_ann_id else None
+    )
     try:
-        clean_boxes, clean_polys = _validate_submission_payload(
+        clean_boxes, clean_polys, clean_brush_masks = _validate_submission_payload(
             ds,
+            item_w,
+            item_h,
+            existing_ann,
             boxes,
             polygons,
+            brush_masks,
         )
     except (ValueError, TypeError) as exc:
         return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
@@ -293,9 +351,9 @@ async def submit_annotation(
     published_mask_path: Path | None = None
     locked = False
     committed = False
-    pre_key: tuple[int, int, list[dict[str, Any]]] | None = None
+    pre_key: tuple[int, int, list[dict[str, Any]], list[dict[str, Any]]] | None = None
     if ds.task_type == "seg":
-        raster_w, raster_h = _seg_raster_dimensions(item)
+        raster_w, raster_h = _seg_raster_dimensions(item, clean_brush_masks)
         try:
             tmp_mask = _mask_temp_path(settings, ds, item)
             if tmp_mask is None:
@@ -307,10 +365,11 @@ async def submit_annotation(
                     raster_h,
                     clean_polys,
                     tmp_mask,
+                    clean_brush_masks,
                 )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
-        pre_key = (raster_w, raster_h, clean_polys)
+        pre_key = (raster_w, raster_h, clean_polys, clean_brush_masks)
 
     try:
         # ---- authoritative row-locked transaction ----
@@ -324,6 +383,7 @@ async def submit_annotation(
         ds = await _load_dataset_row(db, item.dataset_id, for_update=True)
         if ds is None:
             return 404, {"ok": False, "error": "dataset_not_found"}
+        item_w, item_h = _positive_item_dims(item)
 
         now = utcnow()
         clean_sid = normalize_session_id(session_id)
@@ -348,8 +408,37 @@ async def submit_annotation(
         if source == "ai_mcp" and not owns_active_lock(item, actor, now, clean_sid):
             return await _lock_required_response(db, item)
 
+        # Preserved brushes come from the current annotation; only revalidate
+        # when that annotation changed while we were preparing outside the lock.
+        if (
+            ds.task_type == "seg"
+            and brush_masks is None
+            and item.current_annotation_id != peek_ann_id
+        ):
+            fresh_ann = (
+                await db.get(Annotation, item.current_annotation_id)
+                if item.current_annotation_id
+                else None
+            )
+            try:
+                clean_boxes, clean_polys, clean_brush_masks = (
+                    _validate_submission_payload(
+                        ds,
+                        item_w,
+                        item_h,
+                        fresh_ann,
+                        boxes,
+                        polygons,
+                        brush_masks,
+                    )
+                )
+            except (ValueError, TypeError) as exc:
+                return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
+
         try:
-            _assert_clean_classes_valid(ds, clean_boxes, clean_polys)
+            _assert_clean_classes_valid(
+                ds, clean_boxes, clean_polys, clean_brush_masks
+            )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
 
@@ -373,8 +462,8 @@ async def submit_annotation(
             mpath = safe_resolve_under(Path(settings.datasets_dir), mask_rel)
             if mpath is None:
                 return 400, {"ok": False, "error": "invalid_mask_path"}
-            raster_w, raster_h = _seg_raster_dimensions(item)
-            fresh_key = (raster_w, raster_h, clean_polys)
+            raster_w, raster_h = _seg_raster_dimensions(item, clean_brush_masks)
+            fresh_key = (raster_w, raster_h, clean_polys, clean_brush_masks)
             if tmp_mask is not None and pre_key == fresh_key:
                 mpath.parent.mkdir(parents=True, exist_ok=True)
                 await asyncio.to_thread(os.replace, tmp_mask, mpath)
@@ -391,6 +480,7 @@ async def submit_annotation(
                             raster_h,
                             clean_polys,
                             mpath,
+                            clean_brush_masks,
                         )
                 except (ValueError, TypeError) as exc:
                     return 400, {
@@ -408,6 +498,7 @@ async def submit_annotation(
             author=normalize_actor(actor),
             boxes=clean_boxes,
             polygons=clean_polys,
+            brush_masks=clean_brush_masks,
             mask_rel_path=mask_rel,
             mask_token=_mask_token_for(mask_rel),
             note=str(note or "").strip()[:500],
@@ -453,6 +544,7 @@ async def submit_annotation(
                 "status": item.status,
                 "box_count": len(clean_boxes),
                 "polygon_count": len(clean_polys),
+                "brush_count": len(clean_brush_masks),
                 "model_hint": ann.model_hint,
                 "force_overwrite": force_overwrite,
             },
@@ -605,6 +697,7 @@ async def get_annotation_history(
                 "author": a.author,
                 "box_count": len(a.boxes),
                 "polygon_count": len(a.polygons),
+                "brush_count": len(a.brush_masks or []),
                 "note": a.note,
                 "created_at": int(_as_utc(a.created_at).timestamp()),
             }
@@ -654,9 +747,17 @@ async def rollback_annotation(
         return 404, {"ok": False, "error": "annotation_version_not_found"}
 
     valid_cls = _valid_class_ids(ds)
+    item_w, item_h = _positive_item_dims(item)
     try:
         clean_boxes = validate_yolo_boxes(list(ann.boxes or []), valid_cls)
         clean_polys = validate_polygons(list(ann.polygons or []), valid_cls)
+        clean_brush_masks = validate_brush_masks(
+            list(ann.brush_masks or []),
+            valid_cls,
+            item_width=item_w,
+            item_height=item_h,
+        )
+        validate_region_ids(clean_polys, clean_brush_masks)
     except (ValueError, TypeError) as exc:
         return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
 
@@ -664,9 +765,11 @@ async def rollback_annotation(
     published_mask_path: Path | None = None
     locked = False
     committed = False
-    pre_key: tuple[int, int, list[dict[str, Any]]] | None = None
+    pre_key: tuple[
+        int, int, list[dict[str, Any]], list[dict[str, Any]]
+    ] | None = None
     if ds.task_type == "seg":
-        raster_w, raster_h = _seg_raster_dimensions(item)
+        raster_w, raster_h = _seg_raster_dimensions(item, clean_brush_masks)
         try:
             tmp_mask = _mask_temp_path(settings, ds, item)
             if tmp_mask is None:
@@ -678,10 +781,11 @@ async def rollback_annotation(
                     raster_h,
                     clean_polys,
                     tmp_mask,
+                    clean_brush_masks,
                 )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
-        pre_key = (raster_w, raster_h, clean_polys)
+        pre_key = (raster_w, raster_h, clean_polys, clean_brush_masks)
 
     try:
         # ---- authoritative row-locked transaction ----
@@ -720,7 +824,9 @@ async def rollback_annotation(
         if existing is None:
             return 404, {"ok": False, "error": "annotation_version_not_found"}
         try:
-            _assert_clean_classes_valid(ds, clean_boxes, clean_polys)
+            _assert_clean_classes_valid(
+                ds, clean_boxes, clean_polys, clean_brush_masks
+            )
         except (ValueError, TypeError) as exc:
             return 400, {"ok": False, "error": f"invalid_annotation: {exc}"}
 
@@ -739,8 +845,8 @@ async def rollback_annotation(
             mpath = safe_resolve_under(Path(settings.datasets_dir), mask_rel)
             if mpath is None:
                 return 400, {"ok": False, "error": "invalid_mask_path"}
-            raster_w, raster_h = _seg_raster_dimensions(item)
-            fresh_key = (raster_w, raster_h, clean_polys)
+            raster_w, raster_h = _seg_raster_dimensions(item, clean_brush_masks)
+            fresh_key = (raster_w, raster_h, clean_polys, clean_brush_masks)
             if tmp_mask is not None and pre_key == fresh_key:
                 mpath.parent.mkdir(parents=True, exist_ok=True)
                 await asyncio.to_thread(os.replace, tmp_mask, mpath)
@@ -757,6 +863,7 @@ async def rollback_annotation(
                             raster_h,
                             clean_polys,
                             mpath,
+                            clean_brush_masks,
                         )
                 except (ValueError, TypeError) as exc:
                     return 400, {
@@ -774,6 +881,7 @@ async def rollback_annotation(
             author=normalize_actor(actor),
             boxes=clean_boxes,
             polygons=clean_polys,
+            brush_masks=clean_brush_masks,
             mask_rel_path=mask_rel,
             mask_token=_mask_token_for(mask_rel),
             note=f"回滚自 v{target_version}",
@@ -797,6 +905,7 @@ async def rollback_annotation(
             detail={
                 "from_version": target_version,
                 "new_version": next_ver,
+                "brush_count": len(clean_brush_masks),
             },
         )
         await db.commit()

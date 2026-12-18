@@ -32,7 +32,7 @@ const ITEM: DatasetItem = {
 
 function makeDraftAccess(): DraftAccess {
   return {
-    read: () => ({ boxes: [], polygons: [] }),
+    read: () => ({ boxes: [], polygons: [], brush_masks: [] }),
     write: () => {},
     bumpEditSeq: () => {},
     getEditSeq: () => 3,

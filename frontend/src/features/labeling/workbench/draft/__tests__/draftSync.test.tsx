@@ -63,7 +63,7 @@ describe('useDraftSync external version refresh', () => {
     const { rerender } = render(<Harness item={v1} handleRef={handleRef} />);
     await waitFor(() => expect(handleRef.current?.state.draft.boxes).toHaveLength(1));
 
-    const stale = { boxes: [], polygons: [] };
+    const stale = { boxes: [], polygons: [], brush_masks: [] };
     act(() => {
       handleRef.current!.state.setUndoStack([stale]);
       handleRef.current!.state.setRedoStack([stale]);
@@ -82,7 +82,7 @@ describe('useDraftSync external version refresh', () => {
     const { rerender } = render(<Harness item={v1} handleRef={handleRef} />);
     await waitFor(() => expect(handleRef.current?.state.draft.boxes).toHaveLength(1));
 
-    const local = { boxes: [{ cls: 1, cx: 0.7, cy: 0.7, w: 0.1, h: 0.1 }], polygons: [] };
+    const local = { boxes: [{ cls: 1, cx: 0.7, cy: 0.7, w: 0.1, h: 0.1 }], polygons: [], brush_masks: [] };
     act(() => {
       handleRef.current!.state.setUndoStack([local]);
       handleRef.current!.state.setIsDirty(true);
@@ -102,6 +102,7 @@ describe('useDraftSync external version refresh', () => {
     const localDraft = {
       boxes: [{ cls: 0, cx: 0.8, cy: 0.8, w: 0.1, h: 0.1 }],
       polygons: [],
+      brush_masks: [],
     };
     act(() => {
       handleRef.current!.state.setDraft(localDraft);

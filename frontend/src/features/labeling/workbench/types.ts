@@ -1,17 +1,20 @@
-import type { DatasetItem, SegPolygon, YoloBox } from '../../../api/types';
+import type { BrushMask, DatasetItem, SegPolygon, YoloBox } from '../../../api/types';
 import type { HandleKind } from '../labelHelpers';
 
 export interface LabelState {
   boxes: YoloBox[];
   polygons: SegPolygon[];
+  /** Immutable RLE brush regions; decoded bitmaps are cached outside snapshot history. */
+  brush_masks: BrushMask[];
 }
 
-export type ToolMode = 'draw' | 'edit';
+export type ToolMode = 'draw' | 'edit' | 'brush' | 'eraser';
 
-/** Stable selection identity. Polygons use persisted ids; boxes stay index-based. */
+/** Stable selection identity. Polygons/brushes use persisted ids; boxes stay index-based. */
 export type ShapeTarget =
   | { kind: 'box'; idx: number }
-  | { kind: 'polygon'; id: string };
+  | { kind: 'polygon'; id: string }
+  | { kind: 'brush'; id: string };
 
 export type ImgLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -53,6 +56,7 @@ export interface SaveSnapshot {
   taskType: 'yolo' | 'seg' | undefined;
   boxes: YoloBox[];
   polygons: SegPolygon[];
+  brush_masks: BrushMask[];
   baseVersion: number;
   clientSessionId: string;
   isDirty: boolean;
@@ -92,6 +96,14 @@ export interface HoverEdge {
   point: [number, number];
 }
 
+/** In-progress new brush region preview (not yet committed to the draft/undo stack). */
+export interface LiveBrushPreview {
+  id: string;
+  cls: number;
+  width: number;
+  height: number;
+}
+
 export type DragState =
   | {
       kind: 'create-box';
@@ -118,6 +130,7 @@ export type DragState =
       origDraft: LabelState;
       moved: boolean;
     }
+  | { kind: 'brush-stroke'; targetId: string }
   | { kind: 'pan'; startX: number; startY: number; origPan: { x: number; y: number } };
 
 export type DragStateOrNull = DragState | null;

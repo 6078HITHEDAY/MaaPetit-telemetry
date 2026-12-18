@@ -3,6 +3,7 @@ import { cloneLabelState } from '../draft';
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { LabelState } from '../types';
+import { clearBrushBitmapCache, removeBrushBitmapEntryByBrushId } from './brushBitmapCache';
 import {
   computeBoxIndexTransition,
   draftHasTarget,
@@ -114,6 +115,7 @@ export function useShapeHistory({
     const map = transition.nextToPrev;
     setHiddenKeys((keys) => remapBoxViewKeys(keys, map));
     setLockedKeys((keys) => remapBoxViewKeys(keys, map));
+    clearBrushBitmapCache();
     draftAccess.write(prev);
     setDraft(prev);
     resetTransientSelection();
@@ -149,6 +151,7 @@ export function useShapeHistory({
     const map = transition.prevToNext;
     setHiddenKeys((keys) => remapBoxViewKeys(keys, map));
     setLockedKeys((keys) => remapBoxViewKeys(keys, map));
+    clearBrushBitmapCache();
     draftAccess.write(next);
     setDraft(next);
     resetTransientSelection();
@@ -186,12 +189,14 @@ export function useShapeHistory({
             setHiddenKeys((keys) => remapBoxViewKeys(keys, transition.nextToPrev));
             setLockedKeys((keys) => remapBoxViewKeys(keys, transition.nextToPrev));
             setUndoStack((u) => u.slice(0, -1));
-                    draftAccess.write(prev);
+            clearBrushBitmapCache();
+            draftAccess.write(prev);
             draftAccess.bumpEditSeq();
             setDraft(prev);
             // If any earlier undo entry remains, that earlier edit may still be unsaved; keep the
             // draft dirty. The single-entry case restores the state from before the new shape.
             setIsDirty(undoStack.length > 1);
+            if (target.kind === 'brush') removeBrushBitmapEntryByBrushId(target.id);
             setSelectedTarget(null);
           }
           // Target already existed in the last snapshot: an existing shape was flagged

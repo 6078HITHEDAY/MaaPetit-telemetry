@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe('AnnotationPanel autosave control read-only state', () => {
-  const emptyDraft: LabelState = { boxes: [], polygons: [] };
+  const emptyDraft: LabelState = { boxes: [], polygons: [], brush_masks: [] };
 
   it('disables the autosave checkbox and explains why in read-only mode', () => {
     const onAutoSaveChange = vi.fn();
@@ -104,23 +104,26 @@ describe('AnnotationPanel autosave control read-only state', () => {
 });
 
 describe('AnnotationPanel existing-row double-click', () => {
-  it('opens the picker for existing polygon rows as existing (not new)', () => {
+  it('opens the picker for existing polygon and brush rows as existing (not new)', () => {
     const onOpenShapePicker = vi.fn();
     const draft: LabelState = {
       boxes: [],
       polygons: [{ id: 'poly-1', cls: 0, points: [[0.1, 0.1], [0.8, 0.1], [0.5, 0.8]] }],
+      brush_masks: [{ id: 'brush-1', cls: 0, mask: { format: 'rle', width: 4, height: 1, data: 'AAID' } }],
     };
     const { getAllByRole, getByText } = renderPanel({
       isSeg: true,
       draft,
-      shapesCount: 1,
+      shapesCount: 2,
       onOpenShapePicker,
     });
     const rows = getAllByRole('option');
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     // Row summary keeps the class label visible and moves type/count metadata below it.
     expect(getByText('#1 cat')).toBeTruthy();
     expect(getByText(/^多边形 · 3点/)).toBeTruthy();
+    expect(getByText('#2 cat')).toBeTruthy();
+    expect(getByText(/^画笔 · /)).toBeTruthy();
 
     fireEvent.doubleClick(rows[0]);
     expect(onOpenShapePicker).toHaveBeenLastCalledWith(
@@ -129,7 +132,15 @@ describe('AnnotationPanel existing-row double-click', () => {
       expect.any(Number),
       true,
     );
-    expect(onOpenShapePicker).toHaveBeenCalledTimes(1);
+
+    fireEvent.doubleClick(rows[1]);
+    expect(onOpenShapePicker).toHaveBeenLastCalledWith(
+      { kind: 'brush', id: 'brush-1' },
+      expect.any(Number),
+      expect.any(Number),
+      true,
+    );
+    expect(onOpenShapePicker).toHaveBeenCalledTimes(2);
   });
 
   it('opens the picker for existing box rows from the row and its label text, ignoring action controls', () => {
@@ -137,6 +148,7 @@ describe('AnnotationPanel existing-row double-click', () => {
     const draft: LabelState = {
       boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
       polygons: [],
+      brush_masks: [],
     };
     const { getByRole, getByText, getByLabelText } = renderPanel({
       isSeg: false,
@@ -167,23 +179,32 @@ describe('AnnotationPanel existing-row double-click', () => {
     expect(onOpenShapePicker).toHaveBeenCalledTimes(2);
   });
 
-  it('opens the picker when double-clicking polygon label text', () => {
+  it('opens the picker when double-clicking polygon and brush label text', () => {
     const onOpenShapePicker = vi.fn();
     const draft: LabelState = {
       boxes: [],
       polygons: [{ id: 'poly-1', cls: 0, points: [[0.1, 0.1], [0.8, 0.1], [0.5, 0.8]] }],
+      brush_masks: [{ id: 'brush-1', cls: 0, mask: { format: 'rle', width: 4, height: 1, data: 'AAID' } }],
     };
     const { getByText } = renderPanel({
       isSeg: true,
       draft,
-      shapesCount: 1,
+      shapesCount: 2,
       onOpenShapePicker,
     });
 
     fireEvent.doubleClick(getByText('#1 cat'));
+    fireEvent.doubleClick(getByText(/^画笔 · /));
     expect(onOpenShapePicker).toHaveBeenNthCalledWith(
       1,
       { kind: 'polygon', id: 'poly-1' },
+      expect.any(Number),
+      expect.any(Number),
+      true,
+    );
+    expect(onOpenShapePicker).toHaveBeenNthCalledWith(
+      2,
+      { kind: 'brush', id: 'brush-1' },
       expect.any(Number),
       expect.any(Number),
       true,
@@ -195,6 +216,7 @@ describe('AnnotationPanel existing-row double-click', () => {
     const draft: LabelState = {
       boxes: [],
       polygons: [{ id: 'poly-1', cls: 0, points: [[0.1, 0.1], [0.8, 0.1], [0.5, 0.8]] }],
+      brush_masks: [],
     };
     const { getByRole } = renderPanel({
       isSeg: true,
@@ -212,6 +234,7 @@ describe('AnnotationPanel existing-row double-click', () => {
     const draft: LabelState = {
       boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }],
       polygons: [],
+      brush_masks: [],
     };
     const { getByRole } = renderPanel({
       isSeg: false,
@@ -257,7 +280,7 @@ describe('AnnotationPanel existing-row double-click', () => {
 describe('LabelPickerPopover IME safety', () => {
   it('ignores Enter/Escape during IME composition and confirms on plain Enter', () => {
     const dataset = { id: 'ds1', classes, task_type: 'yolo' } as DatasetInfo;
-    const draft: LabelState = { boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }], polygons: [] };
+    const draft: LabelState = { boxes: [{ cls: 0, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2 }], polygons: [], brush_masks: [] };
     const createOrFindClass = vi.fn(async () => 0);
     const cancelNewPicker = vi.fn();
     const { getByPlaceholderText } = render(

@@ -4,7 +4,10 @@ import { allRegionKeys, isTargetLocked } from '../../draft';
 import type { WorkbenchState } from '../../session';
 import type { LabelState, ShapeTarget } from '../../types';
 
-/** Tool selection + region-list callbacks. */
+/**
+ * Tool selection + region-list callbacks. Every tool switch aborts an in-progress brush stroke
+ * before changing modes so a half-painted bitmap cannot leak into the next gesture.
+ */
 export function useToolSwitch({
   state,
   draft,
@@ -12,6 +15,7 @@ export function useToolSwitch({
   lockedKeys,
   lockedByOther,
   editing,
+  abortStroke,
 }: {
   state: WorkbenchState;
   draft: LabelState;
@@ -19,6 +23,7 @@ export function useToolSwitch({
   lockedKeys: Set<string>;
   lockedByOther: boolean;
   editing: Pick<ShapeEditing, 'openPickerForShape'>;
+  abortStroke: () => void;
 }) {
   const {
     setTool,
@@ -40,17 +45,37 @@ export function useToolSwitch({
     setHoverEdge(null);
   }, [setHoverEdge, setHoverHandle, setHoverTarget, setHoverVertex]);
 
+  const clearDrawInteraction = useCallback(() => {
+    setTwoClickAnchor(null);
+    setDrawingPoly([]);
+    clearHover();
+  }, [clearHover, setDrawingPoly, setTwoClickAnchor]);
+
   const onSelectDrawTool = useCallback(() => {
+    abortStroke();
     setTool('draw');
     clearHover();
-  }, [clearHover, setTool]);
+  }, [abortStroke, clearHover, setTool]);
 
   const onSelectEditTool = useCallback(() => {
+    abortStroke();
     setTool('edit');
     setTwoClickAnchor(null);
     setDrawingPoly([]);
     setHoverEdge(null);
-  }, [setDrawingPoly, setHoverEdge, setTool, setTwoClickAnchor]);
+  }, [abortStroke, setDrawingPoly, setHoverEdge, setTool, setTwoClickAnchor]);
+
+  const onSelectBrushTool = useCallback(() => {
+    abortStroke();
+    setTool('brush');
+    clearDrawInteraction();
+  }, [abortStroke, clearDrawInteraction, setTool]);
+
+  const onSelectEraserTool = useCallback(() => {
+    abortStroke();
+    setTool('eraser');
+    clearDrawInteraction();
+  }, [abortStroke, clearDrawInteraction, setTool]);
 
   const toggleHideAll = useCallback(() => {
     if (allHidden) {
@@ -95,16 +120,19 @@ export function useToolSwitch({
   const openShapePickerFromList = useCallback(
     (target: ShapeTarget, clientX: number, clientY: number, canEditActions: boolean) => {
       if (lockedByOther || isTargetLocked(target, lockedKeys)) return;
+      abortStroke();
       setTool('edit');
       setSelectedTarget(target);
       editing.openPickerForShape(target, clientX, clientY, false, canEditActions);
     },
-    [editing, lockedByOther, lockedKeys, setSelectedTarget, setTool],
+    [abortStroke, editing, lockedByOther, lockedKeys, setSelectedTarget, setTool],
   );
 
   return {
     onSelectDrawTool,
     onSelectEditTool,
+    onSelectBrushTool,
+    onSelectEraserTool,
     toggleHideAll,
     toggleHidden,
     toggleLocked,

@@ -41,7 +41,12 @@ VALID_EXPORT_FORMATS: tuple[str, ...] = (
 
 
 def _format_yolo_seg_txt(polygons: list[dict[str, Any]]) -> str:
-    """Format vector labels for YOLO-seg txt."""
+    """Format vector labels for YOLO-seg txt.
+
+    Brush masks are raster-only and intentionally excluded here: ``yolo_txt``
+    and COCO exports stay polygon-only. Raster brush data is exported through
+    the composite PNG mask used by ``standard`` and ``labels_only`` archives.
+    """
     lines: list[str] = []
     for p in polygons:
         if not isinstance(p, dict):
@@ -138,7 +143,13 @@ async def _collect_dataset_archive(
         ann = (
             ann_map.get(it.current_annotation_id) if it.current_annotation_id else None
         )
-        item_w, item_h = effective_item_dimensions(it)
+        ann_brushes = list(ann.brush_masks or []) if ann else []
+        item_w, item_h = effective_item_dimensions(
+            it, ann_brushes if ds.task_type == "seg" else None
+        )
+        # For segmentation tasks the stored mask is the composite raster of
+        # polygons (in order) plus brush masks (in order), so exporting this
+        # single PNG already includes brush strokes for standard/labels_only.
         mask_path: Path | None = None
         if (
             ds.task_type != "yolo"
@@ -176,6 +187,7 @@ async def _collect_dataset_archive(
                 "author": ann.author if ann else "",
                 "boxes": list(ann.boxes or []) if ann else [],
                 "polys": list(ann.polygons or []) if ann else [],
+                "brushes": ann_brushes,
                 "image_path": img_path if fmt != "labels_only" else None,
                 "mask_path": mask_path,
             }
@@ -237,7 +249,12 @@ def _write_dataset_archive_to_zip_sync(
         ih = it["height"]
         boxes = it["boxes"]
         polys = it["polys"]
-        ann_count = len(boxes) if task_type == "yolo" else len(polys)
+        brushes = it["brushes"]
+        ann_count = (
+            len(boxes)
+            if task_type == "yolo"
+            else len(polys) + len(brushes)
+        )
         summary_writer.writerow(
             [
                 it["id"],
@@ -370,6 +387,16 @@ def _write_dataset_archive_to_zip_sync(
         "splits": dict(split_counts),
         "total_items": sum(split_counts.values()),
     }
+    # yolo_txt / coco_json are polygon-only: brush masks are intentionally
+    # skipped, so surface the count instead of dropping them silently.
+    if fmt in ("yolo_txt", "coco_json") and task_type != "yolo":
+        skipped_brushes = sum(len(it["brushes"]) for it in entries)
+        manifest["skipped_brush_masks_count"] = skipped_brushes
+        if skipped_brushes:
+            manifest["skipped_brush_masks_reason"] = (
+                "brush_masks are raster-only and skipped in yolo_txt/coco_json "
+                "exports; use standard or labels_only to export the composite PNG mask"
+            )
     zf.writestr(
         "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     )

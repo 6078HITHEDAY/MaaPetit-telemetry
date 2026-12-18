@@ -24,6 +24,7 @@ function makeShortcutState(
     twoClickAnchor: null,
     defaultClass: 0,
     setTool: vi.fn(),
+    setBrushSize: vi.fn(),
     setHoverTarget: vi.fn(),
     setHoverHandle: vi.fn(),
     setHoverVertex: vi.fn(),
@@ -61,6 +62,7 @@ function setupShortcuts({
   const redo = vi.fn();
   const assignShapeClass = vi.fn();
   const cancelNewPicker = vi.fn();
+  const abortStroke = vi.fn();
   const duplicateShape = vi.fn();
   const goPrev = vi.fn();
   const goNext = vi.fn();
@@ -91,6 +93,7 @@ function setupShortcuts({
         claimNextAndSelect: vi.fn(() => Promise.resolve()),
         verifyAndNext,
         actualSize: vi.fn(),
+        abortStroke,
       },
     }),
   );
@@ -98,6 +101,7 @@ function setupShortcuts({
     verifyAndNext,
     deleteShape,
     state,
+    abortStroke,
     goPrev,
     goNext,
     saveDraftNow,
@@ -156,6 +160,7 @@ describe('region list keyboard ownership', () => {
     const draft: LabelState = {
       boxes: [],
       polygons: [{ id: 'poly-1', cls: 0, points: [[0.1, 0.1], [0.8, 0.1], [0.5, 0.8]] }],
+      brush_masks: [],
     };
     const classes: DatasetClassSpec[] = [{ id: 0, name: 'cat', label: 'cat', color: [255, 0, 0, 255] }];
     const dataset = { id: 'ds1', classes, task_type: 'seg' } as DatasetInfo;
@@ -429,5 +434,41 @@ describe('keyboard shortcut safety guards', () => {
 
     fireEvent.keyDown(target, { key: 'd', code: 'KeyD', ctrlKey: true });
     expect(duplicateShape).toHaveBeenCalledWith({ kind: 'box', idx: 0 });
+  });
+
+  it('aborts an active brush stroke before undo, delete, cancel and tool switch', () => {
+    const { abortStroke, undo, deleteShape, state } = setupShortcuts({
+      stateOverrides: { selectedTarget: { kind: 'box', idx: 0 } },
+    });
+    const target = makeCanvas();
+
+    fireEvent.keyDown(target, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(abortStroke).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(target, { key: 'Delete' });
+    expect(abortStroke).toHaveBeenCalledTimes(2);
+    expect(deleteShape).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(abortStroke).toHaveBeenCalledTimes(3);
+
+    fireEvent.keyDown(target, { key: 'w', code: 'KeyW' });
+    expect(abortStroke).toHaveBeenCalledTimes(4);
+    expect(state.setTool).toHaveBeenCalledWith('draw');
+  });
+
+  it('aborts an active brush stroke before duplicating a shape with Ctrl+D', () => {
+    const { abortStroke, duplicateShape } = setupShortcuts({
+      stateOverrides: { selectedTarget: { kind: 'box', idx: 0 } },
+    });
+    const target = makeCanvas();
+
+    fireEvent.keyDown(target, { key: 'd', code: 'KeyD', ctrlKey: true });
+    expect(abortStroke).toHaveBeenCalledTimes(1);
+    expect(duplicateShape).toHaveBeenCalledWith({ kind: 'box', idx: 0 });
+    expect(abortStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      duplicateShape.mock.invocationCallOrder[0],
+    );
   });
 });

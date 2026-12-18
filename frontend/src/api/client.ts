@@ -1,5 +1,6 @@
 import type {
   AccessRequestInfo,
+  BrushMask,
   DashboardData,
   DatasetClassSpec,
   DatasetInfo,
@@ -293,6 +294,8 @@ export const api = {
     body: {
       boxes?: YoloBox[];
       polygons?: SegPolygon[];
+      /** Full mask list for seg datasets; omit/null preserves existing server brushes, [] clears. */
+      brush_masks?: BrushMask[];
       note?: string;
       as_draft?: boolean;
       auto_approve?: boolean;

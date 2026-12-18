@@ -8,3 +8,6 @@ export type { ShapeEditing } from './useShapeEditing';
 export { useCanvasDrawing } from './useCanvasDrawing';
 export { usePointerInteraction } from './usePointerInteraction';
 export type { PointerInteraction } from './usePointerInteraction';
+export { useBrushPainting } from './useBrushPainting';
+export type { BrushPainting } from './useBrushPainting';
+export { clampBrushSize } from './brushRaster';

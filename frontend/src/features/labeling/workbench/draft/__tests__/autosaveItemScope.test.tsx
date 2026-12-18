@@ -357,7 +357,7 @@ function setItemDirty(
   opts: { seq?: number; savedSeq?: number; ackedSeq?: number } = {},
 ) {
   act(() => {
-    handle.state.setDraft({ boxes: [box], polygons: [] });
+    handle.state.setDraft({ boxes: [box], polygons: [], brush_masks: [] });
     handle.state.setIsDirty(true);
     handle.runtime.editSeqRef.current = opts.seq ?? 1;
     handle.runtime.savedSeqRef.current = opts.savedSeq ?? 0;

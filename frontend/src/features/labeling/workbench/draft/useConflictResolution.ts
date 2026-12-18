@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../../../../api/client';
 import { isItemLocked, lockConflictData } from '../../../../api/errors';
-import { mergeBoxes, mergePolygons, resolveCrossShapeRegionIds } from '../../labelHelpers';
+import { mergeBoxes, mergeBrushMasks, mergePolygons, resolveCrossShapeRegionIds } from '../../labelHelpers';
 import type { DatasetItem } from '../../../../api/types';
 import type { LabelState } from '../types';
 import type { WorkbenchState } from '../session';
@@ -12,7 +12,7 @@ import { isDraftItemActive } from './runtime';
 import { draftFromItem } from './state';
 import type { AnnotationMutations } from './useAnnotationMutations';
 
-/** Merge server/local geometry for both merge actions, resolving polygon region_id conflicts. */
+/** Merge server/local geometry for both merge actions, resolving cross-shape region_id conflicts. */
 function mergeConflictGeometry(
   isSeg: boolean,
   serverItem: DatasetItem,
@@ -22,12 +22,14 @@ function mergeConflictGeometry(
     return {
       boxes: mergeBoxes(serverItem.boxes, localDraft.boxes),
       polygons: [],
+      brush_masks: [],
     };
   }
   const serverNormalized = draftFromItem(serverItem);
   const polygons = mergePolygons(serverNormalized.polygons, localDraft.polygons);
-  const resolved = resolveCrossShapeRegionIds(polygons);
-  return { boxes: [], polygons: resolved.polygons };
+  const brush_masks = mergeBrushMasks(serverNormalized.brush_masks, localDraft.brush_masks);
+  const resolved = resolveCrossShapeRegionIds(polygons, brush_masks);
+  return { boxes: [], polygons: resolved.polygons, brush_masks: resolved.brush_masks };
 }
 
 /** 409 version_conflict resolution: adopt server, smart merge (draft/review), merge-to-canvas, overwrite. */
@@ -237,6 +239,7 @@ export function useConflictResolution({
         itemId: targetId,
         boxes: mergedDraft.boxes,
         polygons: mergedDraft.polygons,
+        ...(isSeg ? { brushMasks: mergedDraft.brush_masks } : {}),
         asDraft: intent === 'draft',
         autoApprove: intent === 'approve',
         keepLock: intent === 'draft',

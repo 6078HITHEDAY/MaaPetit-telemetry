@@ -42,7 +42,7 @@ export function updateCreateBoxDrag(
  * vertex drags and whole-polygon translations are pure transforms over `prev`.
  */
 export function applyDragTransform(
-  drag: Exclude<DragState, { kind: 'create-box' } | { kind: 'pan' }>,
+  drag: Exclude<DragState, { kind: 'create-box' } | { kind: 'brush-stroke' } | { kind: 'pan' }>,
   norm: [number, number],
   prev: LabelState,
 ): LabelState {

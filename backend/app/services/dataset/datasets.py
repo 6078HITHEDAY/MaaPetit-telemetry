@@ -204,6 +204,9 @@ async def update_dataset_classes(
         for p in ann.polygons or []:
             if isinstance(p, dict) and "cls" in p:
                 referenced_ids.add(int(p["cls"]))
+        for bm in ann.brush_masks or []:
+            if isinstance(bm, dict) and "cls" in bm:
+                referenced_ids.add(int(bm["cls"]))
 
     new_ids = {c["id"] for c in cleaned}
     removed_in_use = sorted(referenced_ids - new_ids)

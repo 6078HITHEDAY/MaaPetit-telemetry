@@ -1,4 +1,4 @@
-import type { DatasetClassSpec, SegPolygon, YoloBox } from '../../api/types';
+import type { BrushMask, DatasetClassSpec, SegPolygon, YoloBox } from '../../api/types';
 
 export interface StatusMeta {
   label: string;
@@ -80,6 +80,28 @@ export function getClassColor(clsId: number, classes?: readonly DatasetClassSpec
   }
   const idx = Math.abs(Math.trunc(clsId)) % PALETTE.length;
   return PALETTE[idx];
+}
+
+/** Solid RGB tuple for offscreen brush canvases; mirrors getClassColor's dataset colors. */
+export function getClassColorRgb(
+  clsId: number,
+  classes?: readonly DatasetClassSpec[],
+): [number, number, number] {
+  const spec = classes?.find((c) => c.id === clsId);
+  if (spec && Array.isArray(spec.color) && spec.color.length >= 3) {
+    return [
+      clampChannel(spec.color[0], 59),
+      clampChannel(spec.color[1], 130),
+      clampChannel(spec.color[2], 246),
+    ];
+  }
+  const idx = Math.abs(Math.trunc(clsId)) % PALETTE.length;
+  const hex = PALETTE[idx].tagBg.replace('#', '');
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16),
+  ];
 }
 
 export interface CanvasTransform {
@@ -408,11 +430,43 @@ export function mergePolygons(serverPolys: SegPolygon[], localPolys: SegPolygon[
   return merged;
 }
 
+export function brushMaskFingerprint(brush: BrushMask): string {
+  // FNV-1a over class + dimensions + RLE payload; immutable RLE strings make this a cheap
+  // geometry identity for conflict merge deduplication.
+  const data = brush.mask?.data ?? '';
+  const header = `${brush.cls}|${brush.mask?.format ?? ''}|${brush.mask?.width ?? 0}x${brush.mask?.height ?? 0}|`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < header.length; i++) {
+    hash ^= header.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  for (let i = 0; i < data.length; i++) {
+    hash ^= data.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${header}${(hash >>> 0).toString(16)}`;
+}
+
+function cloneBrushMask(brush: BrushMask): BrushMask {
+  return { ...brush, mask: { ...brush.mask } };
+}
+
+function sameBrushContent(a: BrushMask, b: BrushMask): boolean {
+  return (
+    a.cls === b.cls &&
+    a.conf === b.conf &&
+    a.mask.format === b.mask.format &&
+    a.mask.width === b.mask.width &&
+    a.mask.height === b.mask.height &&
+    a.mask.data === b.mask.data
+  );
+}
+
 const REGION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 let regionFallbackCounter = 0;
 
-function nextRegionId(used: ReadonlySet<string>): string {
-  const base = 'poly_';
+function nextCrossShapeRegionId(prefix: 'poly' | 'brush', used: ReadonlySet<string>): string {
+  const base = `${prefix}_`;
   for (let attempt = 0; attempt < 100; attempt++) {
     let token = '';
     try {
@@ -437,20 +491,21 @@ function nextRegionId(used: ReadonlySet<string>): string {
 }
 
 /**
- * Ensure polygon region ids are valid and unique after a conflict merge. Polygons
- * keep their ids (first occurrence wins); missing, invalid or duplicate ids are
- * reassigned without dropping shapes.
+ * Ensure polygon and brush mask region ids form one annotation-wide namespace after a conflict
+ * merge. Polygons keep their ids (first occurrence wins); missing, invalid or duplicate ids
+ * (including a brush id colliding with a polygon id) are reassigned without dropping shapes.
  */
 export function resolveCrossShapeRegionIds(
   polygons: SegPolygon[],
-): { polygons: SegPolygon[] } {
+  brushMasks: BrushMask[],
+): { polygons: SegPolygon[]; brush_masks: BrushMask[] } {
   const used = new Set<string>();
   const resolvedPolygons = polygons.map((poly) => {
     if (poly.id && REGION_ID_PATTERN.test(poly.id) && !used.has(poly.id)) {
       used.add(poly.id);
       return poly;
     }
-    const id = nextRegionId(used);
+    const id = nextCrossShapeRegionId('poly', used);
     used.add(id);
     return {
       ...poly,
@@ -458,5 +513,64 @@ export function resolveCrossShapeRegionIds(
       points: poly.points.map(([x, y]) => [x, y] as [number, number]),
     };
   });
-  return { polygons: resolvedPolygons };
+  const resolvedBrushes = brushMasks.map((brush) => {
+    if (brush.id && REGION_ID_PATTERN.test(brush.id) && !used.has(brush.id)) {
+      used.add(brush.id);
+      return brush;
+    }
+    const id = nextCrossShapeRegionId('brush', used);
+    used.add(id);
+    return { ...brush, id, mask: { ...brush.mask } };
+  });
+  return { polygons: resolvedPolygons, brush_masks: resolvedBrushes };
+}
+
+/**
+ * Merge server and local brush regions deterministically:
+ *  - Same stable id: identical mask/class dedupes (server clone kept); a local edit replaces the
+ *    matching server entry in place, preserving server order and server-only regions.
+ *  - No matching id: mask/class fingerprint duplicates are skipped, otherwise local-only regions
+ *    are appended. Duplicate server ids keep the first occurrence so the result never emits
+ *    repeated ids.
+ */
+export function mergeBrushMasks(serverBrushes: BrushMask[], localBrushes: BrushMask[]): BrushMask[] {
+  const merged: BrushMask[] = [];
+  const idToIndex = new Map<string, number>();
+  const fingerprintCounts = new Map<string, number>();
+  const addFingerprint = (fp: string) => {
+    fingerprintCounts.set(fp, (fingerprintCounts.get(fp) ?? 0) + 1);
+  };
+  const removeFingerprint = (fp: string) => {
+    const next = (fingerprintCounts.get(fp) ?? 0) - 1;
+    if (next > 0) fingerprintCounts.set(fp, next);
+    else fingerprintCounts.delete(fp);
+  };
+  for (const sb of serverBrushes) {
+    if (sb.id && idToIndex.has(sb.id)) continue;
+    const copy = cloneBrushMask(sb);
+    if (copy.id) idToIndex.set(copy.id, merged.length);
+    merged.push(copy);
+    addFingerprint(brushMaskFingerprint(copy));
+  }
+  for (const lb of localBrushes) {
+    if (lb.id) {
+      const existingIdx = idToIndex.get(lb.id);
+      if (existingIdx !== undefined) {
+        if (!sameBrushContent(merged[existingIdx], lb)) {
+          removeFingerprint(brushMaskFingerprint(merged[existingIdx]));
+          const copy = cloneBrushMask(lb);
+          merged[existingIdx] = copy;
+          addFingerprint(brushMaskFingerprint(copy));
+        }
+        continue;
+      }
+    }
+    const fp = brushMaskFingerprint(lb);
+    if (fingerprintCounts.has(fp)) continue;
+    const copy = cloneBrushMask(lb);
+    if (copy.id) idToIndex.set(copy.id, merged.length);
+    merged.push(copy);
+    addFingerprint(fp);
+  }
+  return merged;
 }

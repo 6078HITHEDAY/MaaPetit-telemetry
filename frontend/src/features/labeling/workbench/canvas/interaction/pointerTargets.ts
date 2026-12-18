@@ -7,14 +7,16 @@ import {
   type HandleKind,
 } from '../../../labelHelpers';
 import type { SegPolygon } from '../../../../../api/types';
-import { boxKey, findPolygonById, polygonKey } from '../../draft';
+import { boxKey, brushKey, findPolygonById, polygonKey } from '../../draft';
 import type { LabelState, ShapeTarget } from '../../types';
+import { getBrushBitmapEntry } from '../brushBitmapCache';
 
 export interface PointerHitContext {
   draft: LabelState;
   hiddenKeys: ReadonlySet<string>;
   lockedKeys: ReadonlySet<string>;
   selectedTarget: ShapeTarget | null;
+  activeItemId: number | null;
 }
 
 export interface PointerInfo {
@@ -26,7 +28,8 @@ export interface PointerInfo {
 
 export type PickerHit =
   | { target: { kind: 'box'; idx: number }; locked: boolean }
-  | { target: { kind: 'polygon'; id: string }; locked: boolean };
+  | { target: { kind: 'polygon'; id: string }; locked: boolean }
+  | { target: { kind: 'brush'; id: string }; locked: boolean };
 
 function hiddenBoxSet(ctx: PointerHitContext): Set<number> {
   const set = new Set<number>();
@@ -103,6 +106,29 @@ export function findBoxHandleHit(
   return null;
 }
 
+export function hitBrushAt(
+  ctx: PointerHitContext,
+  norm: [number, number],
+): { id: string; locked: boolean } | null {
+  if (ctx.activeItemId === null) return null;
+  for (let i = ctx.draft.brush_masks.length - 1; i >= 0; i--) {
+    const b = ctx.draft.brush_masks[i];
+    if (!b.id || ctx.hiddenKeys.has(brushKey(b.id))) continue;
+    let entry;
+    try {
+      entry = getBrushBitmapEntry(ctx.activeItemId, b);
+    } catch {
+      continue;
+    }
+    const px = Math.max(0, Math.min(entry.width - 1, Math.floor(norm[0] * entry.width)));
+    const py = Math.max(0, Math.min(entry.height - 1, Math.floor(norm[1] * entry.height)));
+    if (entry.bits[py * entry.width + px]) {
+      return { id: b.id, locked: ctx.lockedKeys.has(brushKey(b.id)) };
+    }
+  }
+  return null;
+}
+
 export function hitPolygonAt(
   ctx: PointerHitContext,
   norm: [number, number],
@@ -121,7 +147,10 @@ export function hitPolygonAt(
 export function hitSegTargetAt(
   ctx: PointerHitContext,
   norm: [number, number],
-): { kind: 'polygon'; id: string } | null {
+): { kind: 'brush'; id: string } | { kind: 'polygon'; id: string } | null {
+  // Brush bitmaps composite after polygons, so they are visually on top for canvas picking.
+  const brushHit = hitBrushAt(ctx, norm);
+  if (brushHit) return { kind: 'brush', id: brushHit.id };
   const polyHit = hitPolygonAt(ctx, norm);
   if (polyHit) return { kind: 'polygon', id: polyHit.id };
   return null;
@@ -136,7 +165,10 @@ export function resolvePickerHit(
   if (isSeg) {
     const target = hitSegTargetAt(ctx, norm);
     if (!target) return null;
-    const locked = ctx.lockedKeys.has(polygonKey(target.id));
+    const locked =
+      target.kind === 'brush'
+        ? ctx.lockedKeys.has(brushKey(target.id))
+        : ctx.lockedKeys.has(polygonKey(target.id));
     return { target, locked } as PickerHit;
   }
   const hit = hitTestBoxBody(ctx.draft.boxes, hiddenBoxSet(ctx), norm);

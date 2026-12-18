@@ -1,4 +1,4 @@
-import type { SegPolygon } from '../../../../api/types';
+import type { BrushMask, SegPolygon } from '../../../../api/types';
 import type { LabelState, ShapeTarget } from '../types';
 
 export const REGION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -18,7 +18,7 @@ function randomToken(): string {
   return `${Date.now().toString(36)}${idCounter.toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function generateRegionId(prefix: 'poly' = 'poly', existing?: ReadonlySet<string>): string {
+export function generateRegionId(prefix: 'poly' | 'brush', existing?: ReadonlySet<string>): string {
   const base = `${prefix}_`;
   for (let attempts = 0; attempts < 100; attempts++) {
     const candidate = `${base}${randomToken()}`.slice(0, 64);
@@ -50,6 +50,24 @@ export function ensurePolygonIds(
   });
 }
 
+export function ensureBrushMaskIds(
+  brushes: readonly BrushMask[],
+  usedIds: Set<string> = new Set(),
+): BrushMask[] {
+  return brushes.map((b) => {
+    let id = isValidRegionId(b.id) && !usedIds.has(b.id) ? b.id : undefined;
+    if (!id) {
+      id = generateRegionId('brush', usedIds);
+    }
+    usedIds.add(id);
+    return {
+      ...b,
+      id,
+      mask: { ...b.mask },
+    };
+  });
+}
+
 export function shapeTargetKey(target: ShapeTarget): string {
   return target.kind === 'box' ? `box:${target.idx}` : `${target.kind}:${target.id}`;
 }
@@ -62,6 +80,9 @@ export function polygonKey(id: string): string {
   return `polygon:${id}`;
 }
 
+export function brushKey(id: string): string {
+  return `brush:${id}`;
+}
 
 export function targetsEqual(a: ShapeTarget | null | undefined, b: ShapeTarget | null | undefined): boolean {
   if (!a || !b) return a === b;
@@ -77,6 +98,14 @@ export function findPolygonById(
   return index >= 0 ? { polygon: polygons[index], index } : null;
 }
 
+export function findBrushById(
+  brushes: readonly BrushMask[],
+  id: string,
+): { brush: BrushMask; index: number } | null {
+  const index = brushes.findIndex((b) => b.id === id);
+  return index >= 0 ? { brush: brushes[index], index } : null;
+}
+
 /** Resolve a target to its live index inside the corresponding draft array. */
 export function resolveTarget(
   draft: LabelState,
@@ -87,8 +116,12 @@ export function resolveTarget(
     if (target.idx < 0 || target.idx >= draft.boxes.length) return null;
     return { kind: 'box', index: target.idx, key: boxKey(target.idx) };
   }
-  const hit = findPolygonById(draft.polygons, target.id);
-  return hit ? { kind: 'polygon', index: hit.index, key: polygonKey(target.id) } : null;
+  if (target.kind === 'polygon') {
+    const hit = findPolygonById(draft.polygons, target.id);
+    return hit ? { kind: 'polygon', index: hit.index, key: polygonKey(target.id) } : null;
+  }
+  const hit = findBrushById(draft.brush_masks, target.id);
+  return hit ? { kind: 'brush', index: hit.index, key: brushKey(target.id) } : null;
 }
 
 export function isTargetHidden(target: ShapeTarget, hiddenKeys: ReadonlySet<string>): boolean {
@@ -105,7 +138,8 @@ export function targetClass(
 ): number | null {
   if (!target) return null;
   if (target.kind === 'box') return draft.boxes[target.idx]?.cls ?? null;
-  return findPolygonById(draft.polygons, target.id)?.polygon.cls ?? null;
+  if (target.kind === 'polygon') return findPolygonById(draft.polygons, target.id)?.polygon.cls ?? null;
+  return findBrushById(draft.brush_masks, target.id)?.brush.cls ?? null;
 }
 
 /** All view-state region keys currently present in the draft (used by hide/show all). */
@@ -115,10 +149,13 @@ export function allRegionKeys(draft: LabelState): string[] {
   for (const p of draft.polygons) {
     if (p.id) keys.push(polygonKey(p.id));
   }
+  for (const b of draft.brush_masks) {
+    if (b.id) keys.push(brushKey(b.id));
+  }
   return keys;
 }
 
-/** Shift `box:<idx>` view-state keys after a box deletion (polygons are id-keyed). */
+/** Shift `box:<idx>` view-state keys after a box deletion (polygons/brushes are id-keyed). */
 export function remapViewKeysAfterBoxDelete(keys: ReadonlySet<string>, deletedIdx: number): Set<string> {
   const next = new Set<string>();
   for (const key of keys) {
@@ -138,6 +175,10 @@ export function removeTargetFromDraft(draft: LabelState, target: ShapeTarget): L
     if (target.idx < 0 || target.idx >= draft.boxes.length) return null;
     return { ...draft, boxes: draft.boxes.filter((_, i) => i !== target.idx) };
   }
-  if (!findPolygonById(draft.polygons, target.id)) return null;
-  return { ...draft, polygons: draft.polygons.filter((p) => p.id !== target.id) };
+  if (target.kind === 'polygon') {
+    if (!findPolygonById(draft.polygons, target.id)) return null;
+    return { ...draft, polygons: draft.polygons.filter((p) => p.id !== target.id) };
+  }
+  if (!findBrushById(draft.brush_masks, target.id)) return null;
+  return { ...draft, brush_masks: draft.brush_masks.filter((b) => b.id !== target.id) };
 }

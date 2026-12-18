@@ -51,6 +51,7 @@ function baseModeHint(overrides: Record<string, unknown> = {}) {
     leaseInvalid: false,
     isSeg: false,
     tool: 'draw' as const,
+    brushSize: 12,
     ...overrides,
   };
 }
@@ -126,7 +127,7 @@ describe('getModeHint', () => {
     expect(otherUser).toContain('正由 @bob 编辑');
   });
 
-  it('covers retained/released revalidation and seg tool hints', () => {
+  it('covers retained/released revalidation and seg brush hints', () => {
     expect(
       getModeHint(baseModeHint({ retainedReadOnly: true, needsRevalidation: true })),
     ).toContain('保留样本租约校验失败，正在重新校验');
@@ -139,8 +140,9 @@ describe('getModeHint', () => {
         }),
       ),
     ).toContain('样本不存在或租约已失效');
-    expect(getModeHint(baseModeHint({ isSeg: true, tool: 'draw' }))).toContain('画区域模式');
-    expect(getModeHint(baseModeHint({ isSeg: true, tool: 'edit' }))).toContain('编辑模式');
+    expect(
+      getModeHint(baseModeHint({ isSeg: true, tool: 'brush', brushSize: 24 })),
+    ).toContain('大小 24px');
   });
 });
 
@@ -165,10 +167,12 @@ describe('useToolSwitch', () => {
   const draft: LabelState = {
     boxes: [],
     polygons: [{ id: 'poly-1', cls: 0, points: [[0, 0], [1, 0], [1, 1]] }],
+    brush_masks: [],
   };
 
-  it('switches tools and clears transient canvas state', () => {
+  it('aborts an active brush stroke before switching tools and clears transient state', () => {
     const state = makeState();
+    const abortStroke = vi.fn();
     const openPickerForShape = vi.fn();
     const { result } = renderHook(() =>
       useToolSwitch({
@@ -178,22 +182,26 @@ describe('useToolSwitch', () => {
         lockedKeys: new Set(),
         lockedByOther: false,
         editing: { openPickerForShape } as never,
+        abortStroke,
       }),
     );
 
-    act(() => result.current.onSelectEditTool());
-    expect(state.setTool).toHaveBeenCalledWith('edit');
+    act(() => result.current.onSelectBrushTool());
+    expect(abortStroke).toHaveBeenCalledTimes(1);
+    expect(state.setTool).toHaveBeenCalledWith('brush');
     expect(state.setTwoClickAnchor).toHaveBeenCalledWith(null);
     expect(state.setDrawingPoly).toHaveBeenCalledWith([]);
+    expect(state.setHoverTarget).toHaveBeenCalledWith(null);
     expect(state.setHoverEdge).toHaveBeenCalledWith(null);
 
     act(() => result.current.onSelectDrawTool());
     expect(state.setTool).toHaveBeenLastCalledWith('draw');
-    expect(state.setHoverTarget).toHaveBeenCalledWith(null);
+    expect(abortStroke).toHaveBeenCalledTimes(2);
   });
 
   it('blocks picker opening for locked regions and selects rows read-only safely', () => {
     const state = makeState();
+    const abortStroke = vi.fn();
     const openPickerForShape = vi.fn();
     const { result, rerender } = renderHook(
       ({ lockedByOther, lockedKeys }) =>
@@ -204,6 +212,7 @@ describe('useToolSwitch', () => {
           lockedKeys,
           lockedByOther,
           editing: { openPickerForShape } as never,
+          abortStroke,
         }),
       { initialProps: { lockedByOther: false, lockedKeys: new Set<string>(['polygon:poly-1']) } },
     );
@@ -218,6 +227,7 @@ describe('useToolSwitch', () => {
 
     rerender({ lockedByOther: false, lockedKeys: new Set<string>() });
     act(() => result.current.openShapePickerFromList({ kind: 'polygon', id: 'poly-1' }, 5, 6, true));
+    expect(abortStroke).toHaveBeenCalled();
     expect(state.setTool).toHaveBeenCalledWith('edit');
     expect(openPickerForShape).toHaveBeenCalledWith(
       { kind: 'polygon', id: 'poly-1' },
@@ -236,6 +246,7 @@ describe('useWorkbenchCommands', () => {
     const goPrev = vi.fn();
     const goNext = vi.fn();
     const saveDraftNow = vi.fn(async () => true);
+    const abortActiveStroke = vi.fn();
     const props = {
       state: { setPendingSwitchId } as Pick<WorkbenchState, 'setPendingSwitchId'>,
       activeItem: makeItem(),
@@ -252,23 +263,27 @@ describe('useWorkbenchCommands', () => {
       verifyAndNext: vi.fn(async () => {}),
       handleStatusFilterChange: vi.fn(async () => {}),
       leaveTo: vi.fn(async () => {}),
+      abortActiveStroke,
       saveDraftNow,
       actualSize: vi.fn(),
       ...overrides,
     };
     const { result } = renderHook(() => useWorkbenchCommands(props as never));
-    return { result, setPendingSwitchId, switchToItem, goPrev, goNext, saveDraftNow };
+    return { result, setPendingSwitchId, switchToItem, goPrev, goNext, saveDraftNow, abortActiveStroke };
   }
 
-  it('wires paging and save commands through the command bag', () => {
+  it('aborts the active stroke before paging and saving', () => {
     const h = setup();
     act(() => h.result.current.goPrev());
     act(() => h.result.current.goNext());
     act(() => void h.result.current.saveDraftNow());
+    expect(h.abortActiveStroke).toHaveBeenCalledTimes(3);
     expect(h.goPrev).toHaveBeenCalledTimes(1);
     expect(h.goNext).toHaveBeenCalledTimes(1);
     expect(h.saveDraftNow).toHaveBeenCalledWith(undefined, undefined);
-    expect(h.result.current.shortcutCommands.goPrev).toBe(h.result.current.goPrev);
+    expect(h.abortActiveStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      h.goPrev.mock.invocationCallOrder[0],
+    );
   });
 
   it('opens the confirm modal instead of trapping on a save-blocked dirty draft', async () => {
@@ -276,6 +291,7 @@ describe('useWorkbenchCommands', () => {
     await act(async () => {
       await h.result.current.requestSwitchToItem(2);
     });
+    expect(h.abortActiveStroke).toHaveBeenCalledTimes(1);
     expect(h.setPendingSwitchId).toHaveBeenCalledWith(2);
     expect(h.switchToItem).not.toHaveBeenCalled();
   });
@@ -291,5 +307,10 @@ describe('useWorkbenchCommands', () => {
       await h.result.current.requestSwitchToItem(1);
     });
     expect(h.switchToItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes abortStroke through the shortcut command bag', () => {
+    const h = setup();
+    expect(h.result.current.shortcutCommands.abortStroke).toBe(h.abortActiveStroke);
   });
 });

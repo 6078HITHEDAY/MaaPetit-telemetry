@@ -11,6 +11,12 @@ export interface WorkbenchShortcutCommands {
   claimNextAndSelect: () => Promise<void>;
   verifyAndNext: () => Promise<void>;
   actualSize?: () => void;
+  /** Abort an in-progress brush stroke before undo/delete/cancel/tool switch acts. */
+  abortStroke?: () => void;
+}
+
+function clampBrushSize(size: number): number {
+  return Math.max(1, Math.min(100, Math.round(size)));
 }
 
 /** Global LabelImg keyboard shortcuts (shared by YOLO and Seg modes). */
@@ -38,7 +44,9 @@ export function useKeyboardShortcuts({
     | 'drawingPoly'
     | 'twoClickAnchor'
     | 'defaultClass'
+    | 'brushSize'
     | 'setTool'
+    | 'setBrushSize'
     | 'setHoverTarget'
     | 'setHoverHandle'
     | 'setHoverVertex'
@@ -77,6 +85,7 @@ export function useKeyboardShortcuts({
     twoClickAnchor,
     defaultClass,
     setTool,
+    setBrushSize,
     setHoverTarget,
     setHoverHandle,
     setHoverVertex,
@@ -92,7 +101,8 @@ export function useKeyboardShortcuts({
     setShowMaskOverlay,
   } = state;
   const { undo, redo, assignShapeClass, cancelNewPicker, duplicateShape, deleteShape, finishPolygon } = editing;
-  const { saveDraftNow, goPrev, goNext, claimNextAndSelect, verifyAndNext, actualSize } = commands;
+  const { saveDraftNow, goPrev, goNext, claimNextAndSelect, verifyAndNext, actualSize, abortStroke } =
+    commands;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -199,18 +209,21 @@ export function useKeyboardShortcuts({
 
       if ((e.ctrlKey || e.metaKey) && lower === 'z') {
         e.preventDefault();
+        abortStroke?.();
         if (!editingBlocked) {
           if (e.shiftKey) redo();
           else undo();
         }
       } else if ((e.ctrlKey || e.metaKey) && lower === 'y') {
         e.preventDefault();
+        abortStroke?.();
         if (!editingBlocked) redo();
       } else if ((e.ctrlKey || e.metaKey) && lower === 's') {
         e.preventDefault();
         void saveDraftNow();
       } else if ((e.ctrlKey || e.metaKey) && lower === 'd') {
         e.preventDefault();
+        abortStroke?.();
         if (selectedTarget !== null) duplicateShape(selectedTarget);
       } else if (
         !editingBlocked &&
@@ -220,6 +233,7 @@ export function useKeyboardShortcuts({
         lower === 'w'
       ) {
         e.preventDefault();
+        abortStroke?.();
         setTool('draw');
         clearHover();
       } else if (
@@ -230,10 +244,53 @@ export function useKeyboardShortcuts({
         lower === 'e'
       ) {
         e.preventDefault();
-        setTool('edit');
+        abortStroke?.();
+        if (e.shiftKey && isSeg) {
+          setTool('eraser');
+          setTwoClickAnchor(null);
+          setDrawingPoly([]);
+          clearHover();
+        } else {
+          setTool('edit');
+          setTwoClickAnchor(null);
+          setDrawingPoly([]);
+          clearHover();
+        }
+      } else if (
+        !editingBlocked &&
+        isSeg &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        lower === 'b'
+      ) {
+        e.preventDefault();
+        abortStroke?.();
+        setTool('brush');
         setTwoClickAnchor(null);
         setDrawingPoly([]);
         clearHover();
+      } else if (
+        !editingBlocked &&
+        isSeg &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        lower === 'x'
+      ) {
+        e.preventDefault();
+        abortStroke?.();
+        setTool('eraser');
+        setTwoClickAnchor(null);
+        setDrawingPoly([]);
+        clearHover();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && isSeg && e.key === '[') {
+        e.preventDefault();
+        setBrushSize((s) => clampBrushSize(s - 2));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && isSeg && e.key === ']') {
+        e.preventDefault();
+        setBrushSize((s) => clampBrushSize(s + 2));
       } else if (
         !e.ctrlKey &&
         !e.metaKey &&
@@ -265,6 +322,7 @@ export function useKeyboardShortcuts({
         e.preventDefault();
         finishPolygon();
       } else if (e.key === 'Escape') {
+        abortStroke?.();
         if (twoClickAnchor) {
           setTwoClickAnchor(null);
         } else if (drawingPoly.length > 0) {
@@ -276,7 +334,9 @@ export function useKeyboardShortcuts({
           clearHover();
         }
       } else if (e.key === 'Backspace' || e.key === 'Delete') {
-        // Apply the normal delete/backspace action only when editing is allowed.
+        // Abort an active brush stroke even when editing is otherwise blocked, then apply the
+        // normal delete/backspace action only when editing is allowed.
+        abortStroke?.();
         if (!editingBlocked) {
           if (drawingPoly.length > 0 && e.key === 'Backspace') {
             e.preventDefault();
@@ -313,6 +373,7 @@ export function useKeyboardShortcuts({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    abortStroke,
     actualSize,
     assignShapeClass,
     cancelNewPicker,
@@ -337,6 +398,7 @@ export function useKeyboardShortcuts({
     redo,
     saveDraftNow,
     selectedTarget,
+    setBrushSize,
     setDefaultClass,
     setDrawingPoly,
     setHiddenKeys,

@@ -43,7 +43,9 @@ export function LabelPickerPopover({
   const currentClass =
     target.kind === 'box'
       ? draft.boxes[target.idx]?.cls
-      : draft.polygons.find((p) => p.id === target.id)?.cls;
+      : target.kind === 'polygon'
+        ? draft.polygons.find((p) => p.id === target.id)?.cls
+        : draft.brush_masks.find((b) => b.id === target.id)?.cls;
 
   const q = pickerInput.trim().toLowerCase();
   const filteredClasses = q

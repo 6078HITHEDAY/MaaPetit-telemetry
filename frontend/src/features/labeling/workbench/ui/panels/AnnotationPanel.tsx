@@ -1,5 +1,7 @@
-import type { DatasetInfo } from '../../../../../api/types';
+import { useMemo } from 'react';
+import type { BrushMask, DatasetInfo } from '../../../../../api/types';
 import { getClassColor } from '../../../labelHelpers';
+import { countRlePaintedPixels } from '../../draft';
 import type { LabelState, ShapeTarget } from '../../types';
 import { AnnotationPanelControls } from './AnnotationPanelControls';
 import { AnnotationRow } from './AnnotationRow';
@@ -37,6 +39,14 @@ export interface AnnotationPanelProps {
   onDelete: (target: ShapeTarget) => void;
 }
 
+function brushPixelCount(brush: BrushMask): number | null {
+  try {
+    return countRlePaintedPixels(brush.mask.data, brush.mask.width, brush.mask.height);
+  } catch {
+    return null;
+  }
+}
+
 function polygonAreaPixels(
   points: Array<[number, number]>,
   imgW: number,
@@ -61,6 +71,13 @@ export function AnnotationPanel(props: AnnotationPanelProps) {
     onDuplicate, onDelete,
   } = props;
   const classes = dataset?.classes;
+  const brushPixels = useMemo(() => {
+    const map = new Map<string, number | null>();
+    for (const b of draft.brush_masks) {
+      if (b.id) map.set(b.id, brushPixelCount(b));
+    }
+    return map;
+  }, [draft.brush_masks]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
@@ -98,7 +115,7 @@ export function AnnotationPanel(props: AnnotationPanelProps) {
       >
         {shapesCount === 0 ? (
           <div className="py-8 text-center text-[13px] text-[var(--ink-muted)]">
-            {isSeg ? '在画布单击描绘多边形' : '在画布拖拽即可绘制目标框'}
+            {isSeg ? '在画布单击描绘多边形，或用画笔 (B) 涂抹区域' : '在画布拖拽即可绘制目标框'}
           </div>
         ) : isSeg ? (
           <>
@@ -129,6 +146,43 @@ export function AnnotationPanel(props: AnnotationPanelProps) {
                   isLocked={isLocked}
                   actionsDisabled={lockedByOther || isLocked}
                   lockTitle="锁定区域（禁止编辑/移动/删除）"
+                  onSelect={onSelectRow}
+                  onToggleHidden={onToggleHidden}
+                  onToggleLocked={onToggleLocked}
+                  onOpenPicker={onOpenShapePicker}
+                  onDuplicate={onDuplicate}
+                  onDelete={onDelete}
+                />
+              );
+            })}
+            {draft.brush_masks.map((b, bi) => {
+              const target: ShapeTarget = { kind: 'brush', id: b.id ?? `__brush_${bi}` };
+              const key = b.id ? `brush:${b.id}` : `brush:${bi}`;
+              const isHidden = hiddenKeys.has(key);
+              const isLocked = lockedKeys.has(key);
+              const isSel = selectedTarget?.kind === 'brush' && selectedTarget.id === b.id;
+              const pixels = b.id ? brushPixels.get(b.id) : brushPixelCount(b);
+              const order = draft.polygons.length + bi + 1;
+              const label = clsLabelOf(b.cls);
+              const meta = `画笔 · ${pixels !== null ? `${pixels} 像素` : `${b.mask.width}×${b.mask.height}`}`;
+              return (
+                <AnnotationRow
+                  key={key}
+                  rowKey={key}
+                  target={target}
+                  shapeNoun="画笔区域"
+                  ariaLabel={`画笔区域 ${order}，${label}，${pixels ?? '未知'} 像素${isLocked ? '，已锁定' : ''}${isHidden ? '，已隐藏' : ''}`}
+                  title={`#${order} ${label}`}
+                  titleAttr={`#${order} ${label}`}
+                  subtitle={meta}
+                  subtitleTitle={meta}
+                  subtitleIcon="brush"
+                  colorTagBg={getClassColor(b.cls, classes).tagBg}
+                  isSelected={isSel}
+                  isHidden={isHidden}
+                  isLocked={isLocked}
+                  actionsDisabled={lockedByOther || isLocked}
+                  lockTitle="锁定区域（禁止编辑/擦除/删除）"
                   onSelect={onSelectRow}
                   onToggleHidden={onToggleHidden}
                   onToggleLocked={onToggleLocked}

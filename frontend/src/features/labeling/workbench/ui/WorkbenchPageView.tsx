@@ -131,6 +131,7 @@ export function WorkbenchPageView(props: WorkbenchPageViewProps) {
     pageOffset,
     selectedId,
     tool,
+    brushSize,
     useDefaultLabel,
     defaultClass,
     autoSave,
@@ -228,6 +229,7 @@ export function WorkbenchPageView(props: WorkbenchPageViewProps) {
           isDirty={isDirty}
           hasActiveItem={Boolean(activeItem)}
           hasSelection={selectedEditable}
+          brushSize={brushSize}
           submitPending={submitMut.isPending}
           reviewPending={reviewMut.isPending}
           showMaskOverlay={showMaskOverlay}
@@ -236,6 +238,9 @@ export function WorkbenchPageView(props: WorkbenchPageViewProps) {
           onClaimNext={() => void commands.claimNextAndSelect()}
           onSelectDrawTool={toolSwitch.onSelectDrawTool}
           onSelectEditTool={toolSwitch.onSelectEditTool}
+          onSelectBrushTool={toolSwitch.onSelectBrushTool}
+          onSelectEraserTool={toolSwitch.onSelectEraserTool}
+          onBrushSizeChange={(size) => state.setBrushSize(Math.max(1, Math.min(100, Math.round(size))))}
           onSave={() => void commands.saveDraftNow()}
           onVerify={() => void commands.verifyAndNext()}
           onDuplicate={() => {

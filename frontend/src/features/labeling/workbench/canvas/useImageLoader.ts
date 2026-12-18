@@ -6,7 +6,7 @@ import type { CanvasRefs } from './usePointerInteraction';
 /**
  * Loads the active item's image and (only for legacy mask-only annotations) optional
  * server-rasterized mask. Image and mask effects are split so mask_token churn does not reload
- * the image, and mask fetching stops entirely once local polygons own the canvas.
+ * the image, and mask fetching stops entirely once local polygons/brushes own the canvas.
  */
 export function useImageLoader({
   state,
@@ -77,7 +77,7 @@ export function useImageLoader({
     setImgRes,
   ]);
 
-  // Server mask overlay only for legacy mask-only annotations with no local polygons.
+  // Server mask overlay only for legacy mask-only annotations with no local polygons/brushes.
   useEffect(() => {
     if (!activeItemIdForImage || !activeMaskToken || suppressMaskOverlay) {
       if (maskImgRef.current) {

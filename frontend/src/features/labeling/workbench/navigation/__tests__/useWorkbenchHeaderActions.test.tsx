@@ -2,6 +2,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
+import { api } from '../../../../../api/client';
 import type { DatasetItem } from '../../../../../api/types';
 import type { AnnotationMutations, DraftAccess } from '../../draft';
 import type { WorkbenchLease, WorkbenchState } from '../../session';
@@ -72,6 +73,7 @@ function setupHeaderActions({
         ? (update as (prev: (() => void | Promise<void>) | null) => (() => void | Promise<void>) | null)(null)
         : (update as (() => void | Promise<void>) | null);
   });
+  const abortStroke = vi.fn();
 
   const state = {
     statusFilter,
@@ -119,6 +121,7 @@ function setupHeaderActions({
       handleSubmitError,
       saveDraftNow,
       advanceToNextAvailable,
+      abortStroke,
       notify,
     }),
   );
@@ -136,6 +139,7 @@ function setupHeaderActions({
     handleSubmitError,
     setPendingSwitchId,
     setPendingDiscardAction,
+    abortStroke,
     runPendingDiscard: async () => {
       const action = pendingDiscardAction;
       pendingDiscardAction = null;
@@ -244,6 +248,59 @@ describe('leaveTo unsaved draft protection', () => {
     });
     expect(h.releaseCurrentIfClean).toHaveBeenCalledWith(1);
     expect(h.navigate).toHaveBeenCalledWith('/datasets');
+  });
+});
+
+describe('header actions abort active brush strokes', () => {
+  it('aborts before leaving, taking over, submitting or requesting changes', async () => {
+    const claimSpy = vi
+      .spyOn(api, 'claimItem')
+      .mockResolvedValue({ ok: true, item: makeItem(1, 'in_review') });
+
+    const leave = setupHeaderActions({ activeItem: makeItem(3, 'pending'), isDirty: false });
+    await act(async () => {
+      await leave.result.current.leaveTo('/datasets');
+    });
+    expect(leave.abortStroke).toHaveBeenCalledTimes(1);
+    expect(leave.abortStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      leave.releaseCurrentIfClean.mock.invocationCallOrder[0],
+    );
+
+    const takeover = setupHeaderActions({ activeItem: makeItem(1, 'in_review') });
+    await act(async () => {
+      await takeover.result.current.takeoverSameTab();
+    });
+    expect(takeover.abortStroke).toHaveBeenCalledTimes(1);
+    expect(claimSpy).toHaveBeenCalled();
+
+    const force = setupHeaderActions({ activeItem: makeItem(1, 'in_review') });
+    await act(async () => {
+      await force.result.current.forceTakeover();
+    });
+    expect(force.abortStroke).toHaveBeenCalledTimes(1);
+    expect(force.abortStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      force.releaseMutateAsync.mock.invocationCallOrder[0],
+    );
+
+    const submit = setupHeaderActions({ activeItem: makeItem(1, 'pending') });
+    await act(async () => {
+      await submit.result.current.submitForReview();
+    });
+    expect(submit.abortStroke).toHaveBeenCalledTimes(1);
+    expect(submit.abortStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      submit.submitMutateAsync.mock.invocationCallOrder[0],
+    );
+
+    const changes = setupHeaderActions({ statusFilter: 'in_review', canReview: true });
+    await act(async () => {
+      await changes.result.current.markNeedsChanges();
+    });
+    expect(changes.abortStroke).toHaveBeenCalledTimes(1);
+    expect(changes.abortStroke.mock.invocationCallOrder[0]).toBeLessThan(
+      changes.reviewMutateAsync.mock.invocationCallOrder[0],
+    );
+
+    claimSpy.mockRestore();
   });
 });
 

@@ -1,13 +1,37 @@
 import { useCallback, useEffect } from 'react';
 import type { RefObject } from 'react';
-import type { DatasetClassSpec } from '../../../../api/types';
-import { getBoxHandles, getClassColor } from '../../labelHelpers';
-import { boxKey, polygonKey } from '../draft';
+import type { BrushMask, DatasetClassSpec } from '../../../../api/types';
+import { getBoxHandles, getClassColor, getClassColorRgb } from '../../labelHelpers';
+import { boxKey, brushKey, polygonKey } from '../draft';
 import type { WorkbenchState } from '../session';
 import { computeTransform } from './useCanvasViewport';
 import type { CanvasRefs } from './usePointerInteraction';
+import {
+  getBrushBitmapEntry,
+  getBrushBitmapEntryById,
+  getBrushColoredCanvas,
+} from './brushBitmapCache';
 
-/** Canvas render loop: image, optional mask overlay, YOLO boxes, Seg polygons, previews. */
+/** Brush/eraser ring visibility: hidden while read-only, picker-open or panning. */
+export function shouldShowBrushCursor(args: {
+  isSeg: boolean;
+  tool: string;
+  hasCursor: boolean;
+  labelPicker: boolean;
+  lockedByOther: boolean;
+  draggingPan: boolean;
+}): boolean {
+  return (
+    args.isSeg &&
+    (args.tool === 'brush' || args.tool === 'eraser') &&
+    args.hasCursor &&
+    !args.labelPicker &&
+    !args.lockedByOther &&
+    !args.draggingPan
+  );
+}
+
+/** Canvas render loop: image, optional mask overlay, YOLO boxes, Seg polygons/brushes, previews. */
 export function useCanvasDrawing({
   state,
   refs,
@@ -17,6 +41,9 @@ export function useCanvasDrawing({
   lockedByOther,
   clsLabelOf,
   classes,
+  activeItemId,
+  itemWidth,
+  itemHeight,
   suppressServerMask,
 }: {
   state: WorkbenchState;
@@ -27,6 +54,10 @@ export function useCanvasDrawing({
   lockedByOther: boolean;
   clsLabelOf: (id: number) => string;
   classes: readonly DatasetClassSpec[] | undefined;
+  activeItemId: number | null;
+  /** Backend-recorded item dimensions (authoritative for brush-mask pixel mapping when > 0). */
+  itemWidth?: number;
+  itemHeight?: number;
   suppressServerMask: boolean;
 }) {
   const { canvasRef, dragRef } = refs;
@@ -50,6 +81,8 @@ export function useCanvasDrawing({
     defaultClass,
     labelPicker,
     canvasTick,
+    brushSize,
+    liveBrushRef,
   } = state;
 
   const drawCanvas = useCallback(() => {
@@ -81,9 +114,10 @@ export function useCanvasDrawing({
     ctx.lineWidth = 1;
     ctx.strokeRect(tf.ox, tf.oy, tf.drawW, tf.drawH);
 
-    // Legacy server-rasterized mask overlay: only when there are no local polygons and
-    // the draft is clean. Never paint it over live vector edits.
-    if (showMaskOverlay && maskImgRef.current && isSeg && !suppressServerMask) {
+    // Legacy server-rasterized mask overlay: only when there are no local polygons/brushes and
+    // the draft is clean. Never paint it over live vector/brush edits or an active brush stroke.
+    const strokeInProgress = Boolean(liveBrushRef.current) || dragRef.current?.kind === 'brush-stroke';
+    if (showMaskOverlay && maskImgRef.current && isSeg && !suppressServerMask && !strokeInProgress) {
       ctx.save();
       ctx.globalAlpha = 0.35;
       ctx.drawImage(maskImgRef.current, tf.ox, tf.oy, tf.drawW, tf.drawH);
@@ -311,6 +345,42 @@ export function useCanvasDrawing({
       }
     });
 
+    // Draw brush regions in draft order after polygons. Live bitmaps come from the decoded cache;
+    // in-progress edits mutate that cache in place and are rendered here before RLE encode.
+    const drawBrushBitmap = (brush: BrushMask, isLive: boolean) => {
+      if (!brush.id || activeItemId === null) return;
+      let entry;
+      try {
+        entry = isLive ? getBrushBitmapEntryById(activeItemId, brush.id) : getBrushBitmapEntry(activeItemId, brush);
+      } catch {
+        return;
+      }
+      if (!entry) return;
+      const rgb = getClassColorRgb(brush.cls, classes);
+      const canvas = getBrushColoredCanvas(entry, rgb);
+      if (!canvas) return;
+      const isSel = selectedTarget?.kind === 'brush' && selectedTarget.id === brush.id;
+      const isHover = hoverTarget?.kind === 'brush' && hoverTarget.id === brush.id;
+      ctx.save();
+      ctx.globalAlpha = isLive ? 0.62 : isSel ? 0.74 : isHover ? 0.64 : 0.55;
+      // Bitmap masks are 1:1 natural pixels; smoothing blurs hard mask edges at high zoom.
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(canvas, tf.ox, tf.oy, tf.drawW, tf.drawH);
+      ctx.restore();
+    };
+
+    draft.brush_masks.forEach((brush) => {
+      if (!brush.id || hiddenKeys.has(brushKey(brush.id))) return;
+      drawBrushBitmap(brush, false);
+    });
+    if (liveBrushRef.current) {
+      const live = liveBrushRef.current;
+      drawBrushBitmap(
+        { id: live.id, cls: live.cls, mask: { format: 'rle', width: live.width, height: live.height, data: '' } },
+        true,
+      );
+    }
+
     // Draw in-progress Seg polygon + rubber-band segment + start snap indicator
     if (drawingPoly.length > 0) {
       const col = getClassColor(defaultClass, classes);
@@ -371,8 +441,44 @@ export function useCanvasDrawing({
       ctx.restore();
     }
 
+    // Circular brush/eraser cursor scaled with the current image zoom. Hidden while read-only
+    // or panning so it doesn't linger over a canvas the user cannot paint on.
+    if (
+      shouldShowBrushCursor({
+        isSeg,
+        tool,
+        hasCursor: cursorLocal !== null,
+        labelPicker: Boolean(labelPicker),
+        lockedByOther,
+        draggingPan: dragRef.current?.kind === 'pan',
+      }) &&
+      cursorLocal
+    ) {
+      const maskW = itemWidth && itemWidth > 0 ? itemWidth : img.naturalWidth;
+      const maskH = itemHeight && itemHeight > 0 ? itemHeight : img.naturalHeight;
+      const scale = Math.min(
+        tf.drawW / Math.max(1, maskW),
+        tf.drawH / Math.max(1, maskH),
+      );
+      const radius = Math.max(1.5, (brushSize / 2) * scale);
+      ctx.save();
+      if (tool === 'eraser') ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(cursorLocal.x, cursorLocal.y, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      if (tool === 'eraser') ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     ctx.restore();
   }, [
+    activeItemId,
+    brushSize,
     canvasRef,
     classes,
     clsLabelOf,
@@ -380,6 +486,7 @@ export function useCanvasDrawing({
     cursorNorm,
     defaultClass,
     draft.boxes,
+    draft.brush_masks,
     draft.polygons,
     dragRef,
     drawingPoly,
@@ -390,7 +497,10 @@ export function useCanvasDrawing({
     hoverVertex,
     imgRef,
     isSeg,
+    itemHeight,
+    itemWidth,
     labelPicker,
+    liveBrushRef,
     lockedByOther,
     lockedKeys,
     maskImgRef,

@@ -9,6 +9,7 @@ import { ANNOTATION_PROTECTED_NOTICE } from './errorRouting';
 import type { SubmitErrorHandler } from './errorRouting';
 import {
   annotationErrorNotice,
+  brushMaskSaveError,
   buildDraftBody as buildDraftBodyFor,
   KEEPALIVE_BODY_LIMIT,
 } from './saveDraft';
@@ -24,6 +25,7 @@ export interface DetachedSaveDeps {
     | 'ackedSeqRef'
     | 'inFlightSaveRef'
     | 'pendingNoticeRef'
+    | 'strokeActiveRef'
     | 'activationEpochRef'
   >;
   session: Pick<
@@ -71,6 +73,7 @@ export function useDetachedSave({
     ackedSeqRef,
     inFlightSaveRef,
     pendingNoticeRef,
+    strokeActiveRef,
     activationEpochRef,
   } = runtime;
   const { patchItem, clearRetainedSnapshot, markLeaseHeld, clearLease, isMounted } = session;
@@ -93,6 +96,9 @@ export function useDetachedSave({
    */
   const saveDraftDetached = useCallback(
     (opts: SaveDraftDetachedOptions, expectedItemId?: number): boolean => {
+      // A live brush stroke lives only in the offscreen bitmap cache; the draft snapshot still
+      // holds the pre-stroke RLE. Pause/coalesce background saves until pointerup commits it.
+      if (strokeActiveRef.current) return false;
       const s = latestSaveRef.current;
       const saveBlocked = s.saveBlocked ?? s.lockedByOther;
       if (!s.itemId || saveBlocked || !s.autoSave) return false;
@@ -129,6 +135,23 @@ export function useDetachedSave({
         needsSave = true;
       }
       if (!needsSave) return false;
+
+      // Preflight backend brush-mask aggregate limits before building/sending the request. An
+      // over-limit draft must not be POSTed; surface the readable reason instead of a generic
+      // background-save failure.
+      if (s.taskType === 'seg') {
+        const validationError = brushMaskSaveError(s.brush_masks, { polygons: s.polygons });
+        if (validationError) {
+          if (!opts.silentOnError && !opts.unloading && isMounted()) {
+            if (document.visibilityState === 'visible') {
+              notify(validationError);
+            } else {
+              pendingNoticeRef.current = validationError;
+            }
+          }
+          return false;
+        }
+      }
 
       const itemId = s.itemId;
       const datasetId = s.datasetId;
@@ -284,6 +307,7 @@ export function useDetachedSave({
       qc,
       savedSeqRef,
       setIsDirty,
+      strokeActiveRef,
     ],
   );
 

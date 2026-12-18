@@ -14,10 +14,12 @@ import {
   findBoxHandleHit,
   findVertexHit,
   hitBoxBodyAt,
+  hitBrushAt,
   hitPolygonAt,
   type PointerHitContext,
 } from './pointerTargets';
 import type { CanvasRefs } from '../usePointerInteraction';
+import type { BrushPainting } from '../useBrushPainting';
 import type { PointerLifecycle } from '../usePointerLifecycle';
 import type { ShapeEditing } from '../useShapeEditing';
 
@@ -25,6 +27,7 @@ export function createPointerDownHandler({
   state,
   dragRef,
   editing,
+  brush,
   hitCtx,
   lifecycle,
   activeItemId,
@@ -35,6 +38,7 @@ export function createPointerDownHandler({
   state: WorkbenchState;
   dragRef: CanvasRefs['dragRef'];
   editing: ShapeEditing;
+  brush: BrushPainting;
   hitCtx: PointerHitContext;
   lifecycle: PointerLifecycle;
   activeItemId: number | null;
@@ -108,6 +112,16 @@ export function createPointerDownHandler({
     if (e.button !== 0 || lockedByOther) return;
     if (!info) return;
 
+    if (isSeg && (tool === 'brush' || tool === 'eraser')) {
+      const targetId = brush.beginStroke(info.norm, tool === 'eraser');
+      if (targetId) {
+        capturePointer();
+        dragRef.current = { kind: 'brush-stroke', targetId };
+      }
+      return;
+    }
+    if (tool === 'brush' || tool === 'eraser') return;
+
     if (tool === 'draw') {
       if (isSeg) {
         // Magnetic close on vertex 0
@@ -180,7 +194,13 @@ export function createPointerDownHandler({
       return;
     }
 
-    // Body: locked polygons may be selected but not moved.
+    // Body: brush regions are on top of polygons and are selected by edit-click (then painted via
+    // brush/eraser tool). Locked bodies may be selected but not moved.
+    const brushHit = hitBrushAt(hitCtx, info.norm);
+    if (brushHit) {
+      setSelectedTarget({ kind: 'brush', id: brushHit.id });
+      return;
+    }
     const polyHit = hitPolygonAt(hitCtx, info.norm);
     if (polyHit) {
       setSelectedTarget({ kind: 'polygon', id: polyHit.id });

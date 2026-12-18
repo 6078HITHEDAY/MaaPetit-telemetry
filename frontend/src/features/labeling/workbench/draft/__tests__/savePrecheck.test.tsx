@@ -4,9 +4,16 @@ import type { MutableRefObject } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DatasetInfo, DatasetItem, MeResponse } from '../../../../../api/types';
+import type {
+  BrushMask,
+  DatasetInfo,
+  DatasetItem,
+  MeResponse,
+} from '../../../../../api/types';
 import type { WorkbenchLease, WorkbenchState } from '../../session';
 import { useWorkbenchState } from '../../session';
+import { encodeRleRuns } from '../rleCodec';
+import { annotationErrorNotice, brushMaskSaveError } from '../saveDraft';
 import {
   useAnnotationMutations,
   useAutosave,
@@ -46,7 +53,24 @@ const DATASET: DatasetInfo = {
   zip_sha256: '',
 };
 
-function makeItem(id: number, version: number): DatasetItem {
+const HUGE_WIDTH = 65535;
+const HUGE_HEIGHT = 610;
+const HUGE_PIXELS = HUGE_WIDTH * HUGE_HEIGHT;
+const HUGE_DATA = encodeRleRuns([0, HUGE_PIXELS]);
+
+const OVER_LIMIT_MASKS: BrushMask[] = Array.from({ length: 3 }, (_, i) => ({
+  id: `b${i}`,
+  cls: 0,
+  mask: { format: 'rle', width: HUGE_WIDTH, height: HUGE_HEIGHT, data: HUGE_DATA },
+}));
+
+const VALID_MASK: BrushMask = {
+  id: 'b1',
+  cls: 0,
+  mask: { format: 'rle', width: 4, height: 1, data: encodeRleRuns([0, 4]) },
+};
+
+function makeItem(id: number, version: number, brushMasks: BrushMask[] = []): DatasetItem {
   return {
     id,
     dataset_id: 'ds1',
@@ -65,6 +89,7 @@ function makeItem(id: number, version: number): DatasetItem {
     box_count: 0,
     polygons: [],
     polygon_count: 0,
+    brush_masks: brushMasks,
     annotation_version: version,
     annotation_source: 'human',
     annotation_author: '',
@@ -201,6 +226,7 @@ function Harness({
     ...(bindActivationEpoch
       ? { getActivationEpoch: () => runtime.activationEpochRef.current }
       : {}),
+    isStrokeActive: () => runtime.strokeActiveRef.current,
   });
   handleRef.current = { state, runtime, autosave, mutations, draftActions };
   return null;
@@ -243,11 +269,192 @@ function markDirty(handle: Handle, seq = 1) {
   });
 }
 
-describe('save prechecks and audit fixes', () => {
+describe('brush aggregate limit save precheck', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('blocks detached autosave before fetch and surfaces a readable error', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { version: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, OVER_LIMIT_MASKS));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(3),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    let started = true;
+    act(() => {
+      started = handle.autosave.saveDraftDetached({ keepalive: false, keepLock: false });
+    });
+
+    expect(started).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(rendered.notify).toHaveBeenCalledTimes(1);
+    const msg = rendered.notify.mock.calls[0][0] as string;
+    expect(msg).toContain('像素过多');
+    expect(msg).not.toContain('HTTP');
+    const live = rendered.handleRef.current!;
+    expect(live.state.isDirty).toBe(true);
+    expect(live.runtime.savedSeqRef.current).toBe(0);
+    expect(live.runtime.inFlightSaveRef.current).toBeNull();
+  });
+
+  it('surfaces a readable notice for backend 400 invalid_annotation autosave responses', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      makeResponse(400, {
+        ok: false,
+        error: 'invalid_annotation: brush_mask[0] mask width 4 does not match item width 100',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, [VALID_MASK]));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(1),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    let started = false;
+    act(() => {
+      started = handle.autosave.saveDraftDetached({ keepalive: false, keepLock: false });
+    });
+    expect(started).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => expect(rendered.notify).toHaveBeenCalledTimes(1));
+    const msg = rendered.notify.mock.calls[0][0] as string;
+    expect(msg).toContain('画笔掩码宽度与样本宽度不一致');
+    expect(msg).not.toContain('后台自动保存失败');
+    expect(msg).not.toContain('HTTP 400');
+    expect(handle.runtime.savedSeqRef.current).toBe(0);
+  });
+
+  it('blocks saveDraftNow before submit/fetch and reports a readable message', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { version: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, OVER_LIMIT_MASKS));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(3),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    let ok = true;
+    await act(async () => {
+      ok = await handle.draftActions.saveDraftNow(true);
+    });
+
+    expect(ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(rendered.notify).toHaveBeenCalled();
+    const msg = rendered.notify.mock.calls.at(-1)?.[0] as string;
+    expect(msg).toContain('像素过多');
+    expect(msg).not.toBe('保存失败');
+  });
+
+  it('rejects over-limit submit mutations before fetch and handleSubmitError shows the reason', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { version: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, OVER_LIMIT_MASKS));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(3),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    let caught: unknown;
+    await act(async () => {
+      try {
+        await handle.mutations.submitMut.mutateAsync({
+          asDraft: false,
+          autoApprove: false,
+          keepLock: false,
+          seq: 1,
+        });
+      } catch (err) {
+        caught = err;
+      }
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain('像素过多');
+
+    let handled = false;
+    act(() => {
+      handled = handle.autosave.handleSubmitError(caught, 'review', 1);
+    });
+    expect(handled).toBe(true);
+    const msg = rendered.notify.mock.calls.at(-1)?.[0] as string;
+    expect(msg).toContain('像素过多');
+    expect(msg).not.toBe('提交审核失败');
+  });
+
+  it('blocks autosave for a brush mask with an out-of-range class id before fetch', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { version: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, [{ ...VALID_MASK, cls: 300 }]));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(1),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    let started = true;
+    act(() => {
+      started = handle.autosave.saveDraftDetached({ keepalive: false, keepLock: false });
+    });
+
+    expect(started).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(rendered.notify).toHaveBeenCalledTimes(1);
+    const msg = rendered.notify.mock.calls[0][0] as string;
+    expect(msg).toContain('标签 ID 300');
+    expect(msg).toContain('超出范围');
+  });
+
+  it('translates prefixed backend annotation validation errors in notices', () => {
+    const cases: Array<[string, string]> = [
+      ['brush_mask[0] mask width out of range (1..65535)', '画笔掩码宽度超出范围（1..65535）'],
+      ['polygon[0] class id 300 out of range', '标签 ID 300 超出范围（0..255）'],
+      ['brush_mask[0] invalid class id', '标签 ID 无效（需为 0..255 的整数）'],
+      ['polygon[0] conf must be in [0,1]', '置信度必须在 0 到 1 之间'],
+      ['brush_mask[0] id must match [A-Za-z0-9_-]{1,64}', '区域 ID'],
+      ["polygon[0] duplicate region id 'dup'", '区域 ID dup 重复'],
+    ];
+    for (const [detail, expected] of cases) {
+      const notice = annotationErrorNotice({
+        status: 400,
+        data: { ok: false, error: `invalid_annotation: ${detail}` },
+      });
+      if (expected.includes('区域 ID')) expect(notice, detail).toContain(expected);
+      else expect(notice, detail).toBe(expected);
+    }
+  });
+
+  it('checks shared polygon/brush region ids when polygons are supplied to brushMaskSaveError', () => {
+    const polygons = [
+      {
+        id: 'shared',
+        cls: 0,
+        points: [
+          [0.1, 0.1],
+          [0.9, 0.1],
+          [0.9, 0.9],
+        ] as Array<[number, number]>,
+      },
+    ];
+    expect(brushMaskSaveError([VALID_MASK])).toBeNull();
+    expect(brushMaskSaveError([{ ...VALID_MASK, id: 'shared' }], { polygons })).toContain('重复');
   });
 
   it('blocks saveDraftNow while lease revalidation is pending', async () => {
@@ -335,5 +542,25 @@ describe('save prechecks and audit fixes', () => {
     expect(msg).toContain('审核');
     expect(msg).not.toContain('版本冲突');
     expect(msg).not.toBe('保存失败');
+  });
+
+  it('warns on beforeunload when the draft fails brush mask preflight', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(makeResponse(200, { version: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const rendered = renderHarness(makeItem(1, 1, OVER_LIMIT_MASKS));
+    await waitForLoaded(rendered.handleRef, 1, 1);
+    await waitFor(() =>
+      expect(rendered.handleRef.current?.state.draft.brush_masks).toHaveLength(3),
+    );
+    const handle = rendered.handleRef.current!;
+    markDirty(handle);
+
+    const event = new Event('beforeunload', { cancelable: true });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

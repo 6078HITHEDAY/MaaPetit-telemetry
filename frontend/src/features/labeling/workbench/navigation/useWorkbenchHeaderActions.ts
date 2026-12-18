@@ -29,6 +29,7 @@ export function useWorkbenchHeaderActions({
   handleSubmitError,
   saveDraftNow,
   advanceToNextAvailable,
+  abortStroke,
   notify,
 }: {
   state: WorkbenchState;
@@ -53,12 +54,15 @@ export function useWorkbenchHeaderActions({
   handleSubmitError: (err: unknown, intent: 'draft' | 'review' | 'approve') => boolean;
   saveDraftNow: (keepLock?: boolean, preserveRetained?: boolean) => Promise<boolean>;
   advanceToNextAvailable: WorkbenchNavigation['advanceToNextAvailable'];
+  /** Abort an in-progress brush stroke before header actions leave/submit/review the item. */
+  abortStroke?: () => void;
   notify: (msg: string) => void;
 }) {
   const { releaseCurrentIfClean, adoptLease, clearLease, markLockedByOther } = session;
 
   const leaveTo = useCallback(
     async (path: string) => {
+      abortStroke?.();
       if (isDirty && activeItem) {
         if (draftLockedByOther) {
           // Save-blocked draft: never drop edits silently or retry an impossible save; ask for
@@ -84,6 +88,7 @@ export function useWorkbenchHeaderActions({
       navigate(path);
     },
     [
+      abortStroke,
       activeItem,
       autoSave,
       draftLockedByOther,
@@ -97,6 +102,7 @@ export function useWorkbenchHeaderActions({
   );
 
   const takeoverSameTab = useCallback(async () => {
+    abortStroke?.();
     if (!activeItem || activeItem.status === 'approved') return;
     try {
       const res = await api.claimItem({
@@ -110,9 +116,10 @@ export function useWorkbenchHeaderActions({
     } catch {
       notify('接管失败');
     }
-  }, [activeItem, adoptLease, clientSessionId, datasetId, isDirty, notify, qc]);
+  }, [abortStroke, activeItem, adoptLease, clientSessionId, datasetId, isDirty, notify, qc]);
 
   const forceTakeover = useCallback(async () => {
+    abortStroke?.();
     if (!activeItem || activeItem.status === 'approved') return;
     try {
       await releaseMut.mutateAsync({ id: activeItem.id, force: true });
@@ -139,6 +146,7 @@ export function useWorkbenchHeaderActions({
     adoptLease(activeItem.id, res.item, { version: !isDirty ? 'set' : null });
     qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
   }, [
+    abortStroke,
     activeItem,
     adoptLease,
     clearLease,
@@ -152,6 +160,7 @@ export function useWorkbenchHeaderActions({
   ]);
 
   const submitForReview = useCallback(async () => {
+    abortStroke?.();
     if (!activeItem || lockedByOther) return;
     if (activeItem.status === 'in_review' || activeItem.status === 'approved') return;
     const filter = state.statusFilter;
@@ -177,6 +186,7 @@ export function useWorkbenchHeaderActions({
       if (!handleSubmitError(err, 'review')) notify('提交审核失败');
     }
   }, [
+    abortStroke,
     activeItem,
     advanceToNextAvailable,
     draftAccess,
@@ -188,6 +198,7 @@ export function useWorkbenchHeaderActions({
   ]);
 
   const markNeedsChanges = useCallback(async () => {
+    abortStroke?.();
     if (!activeItem || activeItem.status !== 'in_review' || !canReview) return;
     if (reviewMut.isPending) return;
     const filter = state.statusFilter;
@@ -209,6 +220,7 @@ export function useWorkbenchHeaderActions({
       if (!handleSubmitError(err, 'review')) notify('标记需修改失败');
     }
   }, [
+    abortStroke,
     activeItem,
     advanceToNextAvailable,
     canReview,

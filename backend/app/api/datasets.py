@@ -58,6 +58,7 @@ class CreateDatasetBody(BaseModel):
 class SubmitAnnotationBody(BaseModel):
     boxes: list[dict[str, Any]] = Field(default_factory=list)
     polygons: list[dict[str, Any]] = Field(default_factory=list)
+    brush_masks: list[dict[str, Any]] | None = None
     note: str = ""
     as_draft: bool = False
     auto_approve: bool = False
@@ -128,6 +129,7 @@ class PreannotationItem(BaseModel):
     item_id: int
     boxes: list[dict[str, Any]] = Field(default_factory=list)
     polygons: list[dict[str, Any]] = Field(default_factory=list)
+    brush_masks: list[dict[str, Any]] | None = None
     model_hint: str = "preannotation"
     confidence: float | None = None
 
@@ -441,6 +443,7 @@ async def api_item_submit_annotation(
         source="human",
         boxes=body.boxes,
         polygons=body.polygons,
+        brush_masks=body.brush_masks,
         note=body.note,
         as_draft=body.as_draft,
         auto_approve=body.auto_approve,
@@ -558,6 +561,7 @@ async def api_import_preannotations(
             source="preannotation",
             boxes=entry.boxes,
             polygons=entry.polygons,
+            brush_masks=entry.brush_masks,
             model_hint=entry.model_hint,
             confidence=entry.confidence,
             as_draft=True,

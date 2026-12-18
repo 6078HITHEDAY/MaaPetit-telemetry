@@ -1,8 +1,11 @@
-import type { DatasetItem, SegPolygon, YoloBox } from '../../../../api/types';
+import type { BrushMask, DatasetItem, SegPolygon, YoloBox } from '../../../../api/types';
 import type { LabelState } from '../types';
-import { ensurePolygonIds } from './regions';
+import { ensureBrushMaskIds, ensurePolygonIds } from './regions';
 
-/** Clone draft state for undo/redo snapshots. */
+/**
+ * Clone draft state for undo/redo snapshots. RLE strings are immutable so mask clones only copy
+ * the small object wrappers — bitmaps are never deep-copied into snapshot history.
+ */
 export function cloneLabelState(d: LabelState): LabelState {
   return {
     boxes: d.boxes.map((b) => ({ ...b })),
@@ -10,6 +13,7 @@ export function cloneLabelState(d: LabelState): LabelState {
       ...p,
       points: p.points.map(([x, y]) => [x, y] as [number, number]),
     })),
+    brush_masks: (d.brush_masks || []).map((b) => ({ ...b, mask: { ...b.mask } })),
   };
 }
 
@@ -23,8 +27,16 @@ export function draftFromItem(item: DatasetItem): LabelState {
     })),
     usedIds,
   );
+  const brush_masks = ensureBrushMaskIds(
+    (item.brush_masks || []).map((b: BrushMask) => ({
+      ...b,
+      mask: { ...b.mask },
+    })),
+    usedIds,
+  );
   return {
     boxes: (item.boxes || []).map((b: YoloBox) => ({ ...b })),
     polygons,
+    brush_masks,
   };
 }

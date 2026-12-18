@@ -233,8 +233,8 @@ TOOL_DEFS: list[dict[str, Any]] = [
         "min_rank": 3,
         "required_scope": "labeling:write",
         "description": (
-            "Submit single or batch AI annotations (YOLO boxes or segmentation polygons; "
-            "auto-rasterizing PNG masks). "
+            "Submit single or batch AI annotations (YOLO boxes, segmentation polygons, or RLE brush masks; "
+            "auto-rasterizing composite PNG masks). "
             "Prerequisite: claim each item with `labeling_lock` (action='claim') using the same MCP token first; "
             "unlocked items are rejected with `lock_required`. Pass `base_version` from `labeling_next_batch` to get "
             "409 `version_conflict` detection instead of blind overwrite. "
@@ -259,6 +259,11 @@ TOOL_DEFS: list[dict[str, Any]] = [
                             },
                             "boxes": {"type": "array", "items": {"type": "object"}},
                             "polygons": {"type": "array", "items": {"type": "object"}},
+                            "brush_masks": {
+                                "type": "array",
+                                "items": {"type": "object"},
+                                "description": "Segmentation brush masks (RLE). Omit/null preserves existing brushes; [] clears. Requires item width/height to match mask dimensions.",
+                            },
                             "model_hint": {"type": "string"},
                             "confidence": {"type": "number"},
                             "note": {"type": "string"},

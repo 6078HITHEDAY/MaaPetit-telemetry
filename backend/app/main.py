@@ -41,7 +41,8 @@ SECURITY_HEADERS: dict[str, str] = {
 # Endpoints that build archives or run bulk aggregations and must not run
 # unbounded. Annotation/MCP writes are not blanket-guarded here: YOLO saves and
 # lightweight JSON-RPC calls stay fast, while segmentation mask rasterization
-# takes a dedicated in-process semaphore inside the mutation service.
+# (including brush masks) takes a dedicated in-process semaphore inside the
+# mutation service.
 _HEAVY_PATH_RE = re.compile(
     r"^(?:"
     r"/api/(?:"

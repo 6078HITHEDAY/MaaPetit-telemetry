@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { HandleKind } from '../../labelHelpers';
 import type {
   ConflictModalState,
@@ -7,6 +7,7 @@ import type {
   ImgLoadState,
   LabelPickerState,
   LabelState,
+  LiveBrushPreview,
   ShapeTarget,
   ToolMode,
 } from '../types';
@@ -24,6 +25,8 @@ export function useWorkbenchState(initialItemId: number | null) {
 
   // LabelImg mode & preferences
   const [tool, setTool] = useState<ToolMode>('draw');
+  // Brush diameter in natural image pixels; clamped to 1..100 by the shortcut/toolbar actions.
+  const [brushSize, setBrushSize] = useState(20);
   const [useDefaultLabel, setUseDefaultLabel] = useState(true);
   const [defaultClass, setDefaultClass] = useState<number>(0);
   const [autoSave, setAutoSave] = useState(true);
@@ -40,7 +43,7 @@ export function useWorkbenchState(initialItemId: number | null) {
 
   // Annotation state + undo/redo + visibility/lock view state.
   // Hidden/locked keys are intentionally NOT part of undo/redo snapshots.
-  const [draft, setDraft] = useState<LabelState>({ boxes: [], polygons: [] });
+  const [draft, setDraft] = useState<LabelState>({ boxes: [], polygons: [], brush_masks: [] });
   const [undoStack, setUndoStack] = useState<LabelState[]>([]);
   const [redoStack, setRedoStack] = useState<LabelState[]>([]);
   const [isDirty, setIsDirty] = useState(false);
@@ -51,6 +54,9 @@ export function useWorkbenchState(initialItemId: number | null) {
   const [hoverEdge, setHoverEdge] = useState<HoverEdge | null>(null);
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
   const [lockedKeys, setLockedKeys] = useState<Set<string>>(new Set());
+  // Live new-brush preview lives in a ref (not React state) so pointermove never re-renders the
+  // whole page; the canvas draw loop reads it directly.
+  const liveBrushRef = useRef<LiveBrushPreview | null>(null);
 
   // In-progress drawing state
   const [twoClickAnchor, setTwoClickAnchor] = useState<[number, number] | null>(null);
@@ -92,6 +98,8 @@ export function useWorkbenchState(initialItemId: number | null) {
     setPendingDiscardAction,
     tool,
     setTool,
+    brushSize,
+    setBrushSize,
     useDefaultLabel,
     setUseDefaultLabel,
     defaultClass,
@@ -134,6 +142,7 @@ export function useWorkbenchState(initialItemId: number | null) {
     setHiddenKeys,
     lockedKeys,
     setLockedKeys,
+    liveBrushRef,
     twoClickAnchor,
     setTwoClickAnchor,
     drawingPoly,

@@ -2,9 +2,14 @@
 import { useCallback, useRef, useState } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { YoloBox } from '../../../../../api/types';
+import type { BrushMask, YoloBox } from '../../../../../api/types';
 import type { DraftAccess } from '../../draft';
 import type { LabelPickerState, LabelState, ShapeTarget } from '../../types';
+import {
+  clearBrushBitmapCache,
+  createEmptyBrushBitmapEntry,
+  getBrushBitmapEntryById,
+} from '../brushBitmapCache';
 import { translatePolygonPoints } from '../shapeGeometry';
 import { useShapeEditing } from '../useShapeEditing';
 
@@ -24,8 +29,12 @@ function polygon(id: string, cls = 0) {
   };
 }
 
+function brushMask(id: string, cls = 0, data = 'AAID'): BrushMask {
+  return { id, cls, mask: { format: 'rle', width: 4, height: 1, data } };
+}
+
 function emptyDraft(): LabelState {
-  return { boxes: [], polygons: [] };
+  return { boxes: [], polygons: [], brush_masks: [] };
 }
 
 function makeInitial(overrides: Partial<LabelState> = {}): LabelState {
@@ -128,6 +137,11 @@ describe('shape picker lifecycle', () => {
         target: { kind: 'polygon', id: 'poly_a' } as ShapeTarget,
         initial: makeInitial({ polygons: [polygon('poly_a', 0)] }),
         clsOf: (d: LabelState) => d.polygons[0].cls,
+      },
+      {
+        target: { kind: 'brush', id: 'brush_a' } as ShapeTarget,
+        initial: makeInitial({ brush_masks: [brushMask('brush_a', 0)] }),
+        clsOf: (d: LabelState) => d.brush_masks[0].cls,
       },
       {
         target: { kind: 'box', idx: 0 } as ShapeTarget,
@@ -506,6 +520,7 @@ describe('finishPolygon read-only / canvas readiness guard', () => {
       result.current.editing.commitDraft({
         boxes: [box(0, 0.5)],
         polygons: [],
+        brush_masks: [],
       });
     });
     expect(result.current.getDraft().boxes).toHaveLength(0);
@@ -570,6 +585,23 @@ describe('undo/redo guards and polygon geometry', () => {
     });
     expect(result.current.getDraft()).toStrictEqual(initial);
     expect(result.current.getSeq()).toBe(2);
+  });
+
+  it('invalidates decoded brush bitmaps on undo rollback', () => {
+    clearBrushBitmapCache();
+    const initial = makeInitial({ brush_masks: [brushMask('b1', 0, 'AAID')] });
+    const prev = makeInitial({ brush_masks: [] });
+    const { result } = renderHook(() => useHarness(initial, [prev]));
+    createEmptyBrushBitmapEntry(1, 'b1', 2, 2);
+    expect(getBrushBitmapEntryById(1, 'b1')).toBeTruthy();
+
+    act(() => {
+      result.current.editing.undo();
+    });
+
+    expect(result.current.getDraft()).toBe(prev);
+    expect(getBrushBitmapEntryById(1, 'b1')).toBeUndefined();
+    clearBrushBitmapCache();
   });
 
   it('clamps polygon translation by the overall bounding box without deforming the shape', () => {

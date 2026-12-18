@@ -24,9 +24,9 @@
 
 - **采样清洗**：SHA-256 精确去重与 pHash 视觉相似聚类，键盘速审（保留 / 丢弃 / 隔离），保留样本可晋升至 YOLO 或分割数据集。
 - **数据集整理**：按 Split 与标注状态筛选，支持按比例与随机种子自动划分 `train / val / test`、批量调整 Split、审核与移出。
-- **打标工作台**：统一的 LabelImg 风格工作台，支持 YOLO 矩形框与 Seg 多边形分割编辑（含边插点、顶点删除等编辑能力）；区域列表支持选择、单条 / 全部显隐与锁定、租约只读态及数据集类别配色，多边形行采用两行信息布局确保类别名完整可见；支持标签管理、精简两列快捷键弹窗、自动保存、版本历史回滚。
+- **打标工作台**：统一的 LabelImg 风格工作台，支持 YOLO 矩形框与 Seg 语义分割编辑：Seg 提供多边形（含边插点、顶点删除等编辑能力）与画笔 / 橡皮擦位图掩码（RLE 编码），区域列表支持选择、单条 / 全部显隐与锁定、租约只读态及数据集类别配色，多边形与画笔行采用两行信息布局确保类别名完整可见；支持标签管理、精简两列快捷键弹窗、自动保存、版本历史回滚。
 - **并发保护**：标注独占租约锁（默认 180 秒，带心跳与会话隔离）、`base_version` 乐观锁防覆盖、409 版本冲突合并，以及原子「领空闲图」派单。
-- **导出与快照**：YOLO / Seg 均支持标准训练包、YOLO / YOLO-Seg 文本格式、COCO JSON、仅标注轻量包，以及带 SHA-256 校验的版本快照；原始样本支持 ZIP / CSV 导出。
+- **导出与快照**：YOLO / Seg 均支持标准训练包、YOLO / YOLO-Seg 文本格式、COCO JSON、仅标注轻量包，以及带 SHA-256 校验的版本快照；Seg 合成掩码 PNG 包含多边形与画笔掩码，文本 / COCO 导出保持多边形轮廓；原始样本支持 ZIP / CSV 导出。
 
 ### 远程 MCP 服务
 
@@ -57,7 +57,7 @@
 ```text
 .
 ├── backend/                     # FastAPI 后端服务
-│   ├── alembic/versions/        # 数据库迁移（0001 ~ 0007）
+│   ├── alembic/versions/        # 数据库迁移（0001 ~ 0008）
 │   ├── app/
 │   │   ├── api/                 # REST 路由（auth / telemetry / diagnostics / curation / datasets / mcp / admin）
 │   │   ├── core/                # 配置、RBAC、MCP Scope、安全与 CSRF 校验
@@ -89,7 +89,7 @@
 
 - `app/api/` 只处理协议与鉴权依赖，业务规则集中在 `app/services/`；`core/` 持有配置、RBAC、MCP Scope 与安全校验，`db/` 持有异步 ORM 模型与会话，`mcp/` 负责 MCP 工具与 JSON-RPC 分发。
 - 数据集服务按职责拆分：`services/dataset/datasets.py`（数据集 CRUD / 类别 / 概览）、`items.py`（样本分页、筛选与空闲图领取）、`leases.py`（独占租约与心跳 / 释放）、`mutations.py`（标注写回、审核与并发版本校验）、`locking.py`（行锁与租约辅助逻辑）；公共读写、导出与整理分别保留在 `dataset_common.py`、`dataset_export.py`、`dataset_curation.py`。
-- 标注持久化包含多边形 / 框；写回使用 `base_version` 乐观锁与预期状态校验，冲突返回 409 并区分状态冲突与版本冲突。
+- 标注持久化包含多边形 / 框与 `brush_masks` 位图掩码（RLE 编码，迁移 `0008_annotation_brush_masks`）；写回使用 `base_version` 乐观锁与预期状态校验，冲突返回 409 并区分状态冲突与版本冲突。
 - 架构边界由 `backend/tests/architecture/` 守卫；容器部署中 `migrate` 服务单独执行 `alembic upgrade head`，`backend` 服务设置 `MP_RUN_MIGRATIONS=0`，避免多实例重复迁移。
 
 ### 前端工作台分层
@@ -101,8 +101,8 @@
 | `session/` | 会话 ID、租约状态机（含 `leaseInvalid` 终态）、心跳同步与租约状态 Hook |
 | `dataset/` | 数据集详情查询、缓存键与常量 |
 | `navigation/` | 切图、领取下一张空闲图、通过审核并进入下一张、图片列表与提交审核动作 |
-| `draft/` | 草稿状态、保存预检与错误翻译、自动保存、标注写回与版本冲突处理 |
-| `canvas/` | 画布渲染、指针 / 多边形编辑交互与区域几何计算 |
+| `draft/` | 草稿状态、RLE 编解码、保存预检与错误翻译、自动保存、标注写回与版本冲突处理 |
+| `canvas/` | 画布渲染、指针 / 多边形编辑交互、画笔与橡皮绘制、位图缓存与区域几何计算 |
 | `shortcuts/` | 全局键盘快捷键、输入控件 / 弹窗焦点守卫与只读态限制 |
 | `ui/` | 工具栏、右侧标注与图片列表、快捷键弹窗、版本历史、标签选择器与冲突 / 切换确认弹窗 |
 
@@ -263,6 +263,8 @@ cd backend
 TEST_DATABASE_URL='postgresql+asyncpg://maapetit:<password>@127.0.0.1:5432/maapetit_telemetry_test' \
   uv run --python 3.12 pytest -v
 ```
+
+当前迁移链最新为 `0008_annotation_brush_masks`（为 `annotations` 新增 `brush_masks` 列，默认空数组，兼容旧标注）；本地与 PostgreSQL 环境均通过 `alembic upgrade head` 升级。
 
 CI（`.github/workflows/ci.yml`）包含三个任务：SQLite 下的迁移 SQL 校验、在线 `upgrade / downgrade / upgrade` 与测试（含 Python 语法检查），PostgreSQL 16 下的 `upgrade / downgrade / upgrade` 与测试，以及前端 Vitest 测试、类型检查与构建。
 

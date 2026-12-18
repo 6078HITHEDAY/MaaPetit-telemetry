@@ -1,5 +1,7 @@
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { DatasetInfo, DatasetItem } from '../../../../../api/types';
 import {
+  useBrushPainting,
   useCanvasDrawing,
   useCanvasRefs,
   useImageLoader,
@@ -11,12 +13,13 @@ import { useWorkbenchViewport } from './useWorkbenchViewport';
 
 /**
  * Canvas-side hook stack owned by the page controller: refs, image loading, viewport/state sync,
- * shape editing and drawing. Kept out of the composition root so the page only
+ * shape editing, drawing and brush painting. Kept out of the composition root so the page only
  * wires the modules together.
  */
 export function useWorkbenchCanvasStack({
   state,
   draftAccess,
+  strokeActiveRef,
   activeItem,
   dataset,
   isSeg,
@@ -25,9 +28,11 @@ export function useWorkbenchCanvasStack({
   suppressServerMask,
   interactionBlocked,
   clsLabelOf,
+  notify,
 }: {
   state: WorkbenchState;
   draftAccess: DraftAccess;
+  strokeActiveRef: { current: boolean };
   activeItem: DatasetItem | undefined;
   dataset: DatasetInfo | undefined;
   isSeg: boolean;
@@ -36,6 +41,7 @@ export function useWorkbenchCanvasStack({
   suppressServerMask: boolean;
   interactionBlocked: boolean;
   clsLabelOf: (id: number) => string;
+  notify: (msg: string) => void;
 }) {
   const canvasRefs = useCanvasRefs();
   const { imgRef, maskImgRef } = useImageLoader({
@@ -69,8 +75,38 @@ export function useWorkbenchCanvasStack({
     lockedByOther: readOnly,
     clsLabelOf,
     classes: dataset?.classes,
+    activeItemId: activeItem?.id ?? null,
+    itemWidth: activeItem?.width,
+    itemHeight: activeItem?.height,
     suppressServerMask,
   });
+  const brush = useBrushPainting({
+    state,
+    draftAccess,
+    strokeActiveRef,
+    activeItemId: activeItem?.id ?? null,
+    itemWidth: activeItem?.width,
+    itemHeight: activeItem?.height,
+    imgRef,
+    lockedByOther: readOnly,
+    canvasReady,
+    editing,
+    drawCanvas,
+    notify,
+  });
+
+  // Stable abort used by shortcuts, tool switches and navigation: cancel the live stroke (drops
+  // its offscreen bitmap and clears strokeActiveRef) and repaint so the old RLE is shown again.
+  const brushRef = useRef(brush);
+  const drawRef = useRef(drawCanvas);
+  useLayoutEffect(() => {
+    brushRef.current = brush;
+    drawRef.current = drawCanvas;
+  });
+  const abortActiveStroke = useCallback(() => {
+    brushRef.current.abortStroke();
+    drawRef.current();
+  }, []);
 
   const selectedBox =
     !isSeg && state.selectedTarget?.kind === 'box'
@@ -84,6 +120,8 @@ export function useWorkbenchCanvasStack({
     actualSize,
     editing,
     drawCanvas,
+    brush,
+    abortActiveStroke,
     selectedBox,
   };
 }

@@ -9,6 +9,7 @@ import {
   lockConflictData,
 } from '../../../../api/errors';
 import type {
+  BrushMask,
   DatasetClassSpec,
   DatasetInfo,
   DatasetItem,
@@ -19,6 +20,7 @@ import type { WorkbenchState } from '../session';
 import type { WorkbenchLease } from '../session';
 import { getErrorScope, tagErrorScope } from './conflict';
 import type { DraftRuntime } from './runtime';
+import { validateBrushMasksForSave } from './rleCodec';
 import { isDraftItemActive } from './runtime';
 import { draftFromItem } from './state';
 
@@ -154,6 +156,7 @@ export function useAnnotationMutations({
       itemId?: number;
       boxes?: YoloBox[];
       polygons?: SegPolygon[];
+      brushMasks?: BrushMask[];
       asDraft?: boolean;
       autoApprove?: boolean;
       keepLock?: boolean;
@@ -163,11 +166,18 @@ export function useAnnotationMutations({
       seq?: number;
     }) => {
       const currentDraft = draftRef.current;
+      const brushMasks =
+        opts.brushMasks ?? (dataset?.task_type === 'seg' ? currentDraft.brush_masks : undefined);
       const polygons =
         opts.polygons ?? (dataset?.task_type === 'seg' ? currentDraft.polygons : []);
+      // Preflight brush/region limits before fetch; the backend still performs final validation.
+      if (brushMasks !== undefined) validateBrushMasksForSave(brushMasks, { polygons });
       return api.submitAnnotation(opts.itemId ?? activeItem!.id, {
         boxes: opts.boxes ?? (dataset?.task_type === 'yolo' ? currentDraft.boxes : []),
         polygons,
+        // Seg submit always sends the full brush list (including [] to clear); the server keeps
+        // omitted/null as "preserve existing brushes" for older clients.
+        brush_masks: brushMasks,
         as_draft: opts.asDraft,
         auto_approve: opts.autoApprove,
         base_version:

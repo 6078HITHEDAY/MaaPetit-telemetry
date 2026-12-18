@@ -1,10 +1,11 @@
 import { deletePolygonVertexAt, insertPolygonVertexAt } from '../../labelHelpers';
-import { findPolygonById, generateRegionId } from '../draft';
+import { findBrushById, findPolygonById, generateRegionId } from '../draft';
 import type { LabelState, ShapeTarget } from '../types';
 
 function usedRegionIds(draft: LabelState): Set<string> {
   const usedIds = new Set<string>();
   for (const p of draft.polygons) if (p.id) usedIds.add(p.id);
+  for (const b of draft.brush_masks) if (b.id) usedIds.add(b.id);
   return usedIds;
 }
 
@@ -62,6 +63,16 @@ export function duplicateTargetDraft(
       target: { kind: 'polygon', id },
     };
   }
+  if (target.kind === 'brush') {
+    const hit = findBrushById(current.brush_masks, target.id);
+    if (!hit) return null;
+    const id = generateRegionId('brush', usedRegionIds(current));
+    const cloned = { ...hit.brush, id, mask: { ...hit.brush.mask } };
+    return {
+      next: { ...current, brush_masks: [...current.brush_masks, cloned] },
+      target: { kind: 'brush', id },
+    };
+  }
   const src = current.boxes[target.idx];
   if (!src) return null;
   const cloned = {
@@ -90,10 +101,17 @@ export function assignTargetClassDraft(
       boxes: current.boxes.map((b, i) => (i === target.idx ? { ...b, cls: clsId } : b)),
     };
   }
-  if (!findPolygonById(current.polygons, target.id)) return null;
+  if (target.kind === 'polygon') {
+    if (!findPolygonById(current.polygons, target.id)) return null;
+    return {
+      ...current,
+      polygons: current.polygons.map((p) => (p.id === target.id ? { ...p, cls: clsId } : p)),
+    };
+  }
+  if (!findBrushById(current.brush_masks, target.id)) return null;
   return {
     ...current,
-    polygons: current.polygons.map((p) => (p.id === target.id ? { ...p, cls: clsId } : p)),
+    brush_masks: current.brush_masks.map((b) => (b.id === target.id ? { ...b, cls: clsId } : b)),
   };
 }
 

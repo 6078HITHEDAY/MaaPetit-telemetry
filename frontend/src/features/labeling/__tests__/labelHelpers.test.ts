@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { DatasetClassSpec, SegPolygon, YoloBox } from '../../../api/types';
+import type { BrushMask, DatasetClassSpec, SegPolygon, YoloBox } from '../../../api/types';
 import {
   MIN_POLYGON_VERTEX_DISTANCE,
+  brushMaskFingerprint,
   deletePolygonVertexAt,
   getClassColor,
+  getClassColorRgb,
   hitTestPolygonEdge,
   hitTestPolyVertex,
   insertPolygonVertexAt,
   mergeBoxes,
+  mergeBrushMasks,
   mergePolygons,
   projectPointToSegment,
   resolveCrossShapeRegionIds,
@@ -26,6 +29,10 @@ function triangle(overrides: Partial<SegPolygon> = {}): SegPolygon {
     ],
     ...overrides,
   };
+}
+
+function brush(id: string, cls: number, data: string): BrushMask {
+  return { id, cls, mask: { format: 'rle', width: 4, height: 1, data } };
 }
 
 describe('polygon edge editing helpers', () => {
@@ -140,9 +147,11 @@ describe('class colors', () => {
     expect(reef.stroke).toBe('rgb(10, 20, 30)');
     expect(reef.tagBg).toBe('rgb(10, 20, 30)');
     expect(reef.fill.startsWith('rgba(10, 20, 30,')).toBe(true);
+    expect(getClassColorRgb(3, classes)).toEqual([10, 20, 30]);
 
     const float = getClassColor(4, classes);
     expect(float.stroke).toBe('rgb(200, 100, 50)');
+    expect(getClassColorRgb(4, classes)).toEqual([200, 100, 50]);
 
     // Clamps bad channel values but keeps dataset identity.
     const clamped = getClassColor(3, [{ id: 3, name: 'x', label: 'x', color: [999, -5, 12.6, 2] }]);
@@ -151,6 +160,7 @@ describe('class colors', () => {
     const fallbackA = getClassColor(0);
     const fallbackB = getClassColor(0, classes);
     expect(fallbackA).toEqual(fallbackB);
+    expect(getClassColorRgb(7)).toHaveLength(3);
   });
 });
 
@@ -166,6 +176,59 @@ describe('box conflict merge', () => {
     expect(merged[0]).not.toBe(server[0]);
     expect(server[0].cx).toBe(0.5);
     expect(localNew).toEqual({ cls: 0, cx: 0.8, cy: 0.8, w: 0.1, h: 0.1 });
+  });
+});
+
+describe('brush mask merge and fingerprint', () => {
+  it('fingerprints class, dimensions and RLE payload', () => {
+    const a = brush('a', 1, 'AAID');
+    const same = brush('different-id', 1, 'AAID');
+    const otherCls = brush('a', 2, 'AAID');
+    const otherData = brush('a', 1, 'AAIE');
+    const otherSize = { ...brush('a', 1, 'AAID'), mask: { format: 'rle' as const, width: 4, height: 2, data: 'AAID' } };
+    expect(brushMaskFingerprint(a)).toBe(brushMaskFingerprint(same));
+    expect(brushMaskFingerprint(a)).not.toBe(brushMaskFingerprint(otherCls));
+    expect(brushMaskFingerprint(a)).not.toBe(brushMaskFingerprint(otherData));
+    expect(brushMaskFingerprint(a)).not.toBe(brushMaskFingerprint(otherSize));
+  });
+
+  it('lets local edits override same-id brushes, dedupes identical ones and geometry, and appends local-only brushes', () => {
+    const serverA = brush('b1', 0, 'AAID');
+    const serverB = brush('b2', 0, 'AAIE');
+    const localSameIdEdited = brush('b1', 0, 'AAIF');
+    const localSameGeometry = brush('b3', 0, 'AAIE');
+    const localOnly = brush('b4', 1, 'AAIA');
+
+    const merged = mergeBrushMasks(
+      [serverA, serverB],
+      [localSameIdEdited, localSameGeometry, localOnly],
+    );
+    expect(merged.map((b) => b.id)).toEqual(['b1', 'b2', 'b4']);
+    expect(merged[0]).toEqual(localSameIdEdited);
+    expect(merged[0]).not.toBe(localSameIdEdited);
+    expect(merged[0].mask).not.toBe(localSameIdEdited.mask);
+    expect(merged[0].mask.data).toBe('AAIF');
+    expect(merged[1]).toEqual(serverB);
+    expect(merged[2]).toEqual(localOnly);
+    expect(merged[2]).not.toBe(localOnly);
+    expect(localOnly.mask.data).toBe('AAIA');
+    // Inputs are never mutated.
+    expect(serverA.mask.data).toBe('AAID');
+  });
+
+  it('dedupes same-id brushes with identical content without dropping server-only additions', () => {
+    const serverA = brush('b1', 0, 'AAID');
+    const serverNew = brush('b2', 1, 'AAIE');
+    const localSame = brush('b1', 0, 'AAID');
+    const localNew = brush('b3', 1, 'AAIF');
+
+    const merged = mergeBrushMasks([serverA, serverNew], [localSame, localNew]);
+    expect(merged.map((b) => b.id)).toEqual(['b1', 'b2', 'b3']);
+    expect(merged[0]).toEqual(serverA);
+    expect(merged[0]).not.toBe(serverA);
+    expect(merged[0].mask).not.toBe(serverA.mask);
+    expect(merged[1]).toEqual(serverNew);
+    expect(merged[2]).toEqual(localNew);
   });
 });
 
@@ -257,30 +320,45 @@ describe('polygon conflict merge', () => {
     expect(merged[1]).toEqual(serverNew);
   });
 
-  it('resolves duplicate polygon region ids without dropping or mutating shapes', () => {
+  it('resolves cross-shape region id collisions without dropping or mutating shapes', () => {
     const polygonA = triangle({ id: 'shared' });
     const polygonB = triangle({ id: 'poly_b', cls: 1 });
-    const polygonDup = triangle({ id: 'shared', cls: 2 });
+    const brushShared = brush('shared', 0, 'AAID');
+    const brushDup = brush('shared', 1, 'AAIE');
+    const brushNew = brush('brush_ok', 0, 'AAIF');
 
-    const resolved = resolveCrossShapeRegionIds([polygonA, polygonB, polygonDup]);
-    const ids = resolved.polygons.map((p) => p.id);
+    const resolved = resolveCrossShapeRegionIds(
+      [polygonA, polygonB],
+      [brushShared, brushDup, brushNew],
+    );
+    const ids = [
+      ...resolved.polygons.map((p) => p.id),
+      ...resolved.brush_masks.map((b) => b.id),
+    ];
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)).toBe(true);
-    // The first occurrence keeps its id; duplicate ids are reassigned in place.
-    expect(resolved.polygons[0].id).toBe('shared');
-    expect(resolved.polygons[1].id).toBe('poly_b');
-    expect(resolved.polygons[2].id).not.toBe('shared');
-    expect(resolved.polygons[2].points).toEqual(polygonDup.points);
+    // Polygons keep their ids; colliding/duplicate brushes are reassigned in place.
+    expect(resolved.polygons.map((p) => p.id)).toEqual(['shared', 'poly_b']);
+    expect(resolved.brush_masks[2].id).toBe('brush_ok');
+    expect(resolved.brush_masks[2].mask).toEqual(brushNew.mask);
+    expect(resolved.brush_masks[0].id).not.toBe('shared');
+    expect(resolved.brush_masks[1].id).not.toBe('shared');
+    expect(resolved.brush_masks[0].id).not.toBe(resolved.brush_masks[1].id);
     // Original inputs are untouched.
+    expect(brushShared.id).toBe('shared');
     expect(polygonA.id).toBe('shared');
   });
 
-  it('reassigns missing/invalid polygon ids during cross-shape resolution', () => {
+  it('reassigns missing/invalid ids during cross-shape resolution', () => {
     const noId = triangle({ id: undefined });
     const badId = triangle({ id: 'has spaces!' });
-    const resolved = resolveCrossShapeRegionIds([noId, badId]);
-    const ids = resolved.polygons.map((p) => p.id);
-    expect(new Set(ids).size).toBe(2);
+    const badBrush = brush('also bad!', 0, 'AAID');
+    const resolved = resolveCrossShapeRegionIds([noId, badId], [badBrush]);
+    const ids = [
+      ...resolved.polygons.map((p) => p.id),
+      ...resolved.brush_masks.map((b) => b.id),
+    ];
+    expect(new Set(ids).size).toBe(3);
     expect(ids.every((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id ?? ''))).toBe(true);
   });
 });

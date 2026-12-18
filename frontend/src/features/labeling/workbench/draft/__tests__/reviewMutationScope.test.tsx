@@ -118,7 +118,7 @@ interface HarnessProps {
   leaseInvalid?: boolean;
 }
 
-const EMPTY_DRAFT = { boxes: [], polygons: [] };
+const EMPTY_DRAFT = { boxes: [], polygons: [], brush_masks: [] };
 
 function Harness({
   item,

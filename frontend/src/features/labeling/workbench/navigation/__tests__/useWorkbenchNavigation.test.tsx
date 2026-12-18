@@ -49,6 +49,8 @@ function makeItem(id: number, status: DatasetItem['status'] = 'pending'): Datase
     box_count: 0,
     polygons: [],
     polygon_count: 0,
+    brush_masks: [],
+    brush_count: 0,
     annotation_version: 1,
     annotation_source: '',
     annotation_author: '',

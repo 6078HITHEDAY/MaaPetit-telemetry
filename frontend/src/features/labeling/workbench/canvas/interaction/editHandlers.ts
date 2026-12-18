@@ -17,6 +17,7 @@ import {
   findBoxHandleHit,
   findVertexHit,
   hitBoxBodyAt,
+  hitBrushAt,
   hitPolygonAt,
   hitSegTargetAt,
   polygonHidden,
@@ -125,6 +126,9 @@ export function resolveHover(args: {
   if (tool === 'draw') {
     return { ...NO_HOVER, cursor: 'crosshair' };
   }
+  if (tool === 'brush' || tool === 'eraser') {
+    return { ...NO_HOVER, cursor: 'none' };
+  }
 
   if (!isSeg) {
     const handleHit = findBoxHandleHit(ctx, info, false);
@@ -175,6 +179,16 @@ export function resolveHover(args: {
     }
   }
 
+  const brushHit = hitBrushAt(ctx, info.norm);
+  if (brushHit) {
+    return {
+      target: { kind: 'brush', id: brushHit.id },
+      handle: null,
+      vertex: null,
+      edge: null,
+      cursor: brushHit.locked ? 'default' : 'pointer',
+    };
+  }
   const polyHit = hitPolygonAt(ctx, info.norm);
   if (polyHit) {
     return {

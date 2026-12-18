@@ -4,6 +4,7 @@ import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { DragState } from '../types';
 import type { CanvasRefs } from './usePointerInteraction';
+import type { BrushPainting } from './useBrushPainting';
 
 export interface GestureInvalidation {
   itemStale: boolean;
@@ -18,6 +19,7 @@ export function usePointerLifecycle({
   state,
   dragRef,
   draftAccess,
+  brush,
   drawCanvas,
   activeItemId,
   lockedByOther,
@@ -25,6 +27,7 @@ export function usePointerLifecycle({
   state: WorkbenchState;
   dragRef: CanvasRefs['dragRef'];
   draftAccess: DraftAccess;
+  brush: BrushPainting;
   drawCanvas: () => void;
   activeItemId: number | null;
   lockedByOther: boolean;
@@ -44,6 +47,7 @@ export function usePointerLifecycle({
 
   const cursorForTool = () => {
     if (tool === 'draw') return 'crosshair';
+    if (tool === 'brush' || tool === 'eraser') return 'none';
     return 'default';
   };
 
@@ -57,6 +61,14 @@ export function usePointerLifecycle({
     if (d.kind === 'pan') {
       if (opts.restoreDraft) setPan({ ...d.origPan });
       setCanvasCursor(opts.blocked ? 'default' : cursorForTool());
+      return;
+    }
+    if (d.kind === 'brush-stroke') {
+      // A cancelled/read-only stroke must not commit the partial stroke. Roll the bitmap back
+      // (abortStroke clears the live bitmap cache/liveBrushRef/strokeActiveRef) and repaint.
+      brush.abortStroke();
+      setCanvasCursor(opts.blocked ? 'default' : cursorForTool());
+      drawCanvas();
       return;
     }
     if (d.kind === 'create-box') {
@@ -113,7 +125,7 @@ export function usePointerLifecycle({
     cancelActiveDragRef.current = cancelActiveDrag;
   });
 
-  // Read-only/lease loss or an item switch mid-gesture must cancel the active drag and
+  // Read-only/lease loss or an item switch mid-gesture must cancel the active drag/stroke and
   // drop pending multi-click drawing state so a later pointermove/pointerup cannot mutate or
   // commit the previous gesture.
   useEffect(() => {
@@ -136,7 +148,7 @@ export function usePointerLifecycle({
   }, [lockedByOther, activeItemId]);
 
   // Losing window focus interrupts a held pointer (alt-tab, devtools, OS dialogs): treat it like
-  // pointercancel so a drag can't stay active and block autosave forever.
+  // pointercancel so a drag/stroke can't stay active and block autosave forever.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onBlur = () => {

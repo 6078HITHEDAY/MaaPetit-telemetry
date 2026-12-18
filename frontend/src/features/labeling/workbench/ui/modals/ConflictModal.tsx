@@ -78,7 +78,7 @@ export function ConflictModal({
               <div className="text-[var(--text-2)] mb-1">服务端最新版 (v{conflictModal.serverVersion})</div>
               <div className="font-medium text-[var(--text)]">
                 {isSeg
-                  ? `${conflictModal.serverItem.polygons.length} 个多边形`
+                  ? `${conflictModal.serverItem.polygons.length} 个多边形 · ${conflictModal.serverItem.brush_masks?.length ?? 0} 个画笔区域`
                   : `${conflictModal.serverItem.boxes.length} 个目标框`}
               </div>
             </div>
@@ -86,7 +86,7 @@ export function ConflictModal({
               <div className="text-[var(--accent-text)] mb-1">你的本地改动</div>
               <div className="font-medium text-[var(--text)]">
                 {isSeg
-                  ? `${draft.polygons.length} 个多边形`
+                  ? `${draft.polygons.length} 个多边形 · ${draft.brush_masks.length} 个画笔区域`
                   : `${draft.boxes.length} 个目标框`}
               </div>
             </div>

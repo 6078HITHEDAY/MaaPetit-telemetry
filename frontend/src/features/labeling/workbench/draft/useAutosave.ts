@@ -10,6 +10,7 @@ import { useResyncActiveItem } from './resync';
 import type { DraftRuntime } from './runtime';
 import { isDraftItemActive } from './runtime';
 import {
+  brushMaskSaveError,
   buildDraftBody as buildDraftBodyFor,
   KEEPALIVE_BODY_LIMIT,
 } from './saveDraft';
@@ -213,13 +214,15 @@ export function useAutosave({
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       const s = latestSaveRef.current;
       if (s.lockedByOther) return;
-      // A keepalive body above the browser cap or a read-only status that blocks draft writes
-      // would be dropped silently — warn instead.
+      // A keepalive body above the browser cap, a brush/region preflight failure, or a read-only
+      // status that blocks draft writes would be dropped silently — warn instead.
       const saveBlocked = s.saveBlocked ?? s.lockedByOther;
+      const brushError =
+        s.taskType === 'seg' ? brushMaskSaveError(s.brush_masks, { polygons: s.polygons }) : null;
       const unsaveable =
         s.autoSave &&
         s.isDirty &&
-        (saveBlocked || buildDraftBodyFor(s, false).length > KEEPALIVE_BODY_LIMIT);
+        (saveBlocked || Boolean(brushError) || buildDraftBodyFor(s, false).length > KEEPALIVE_BODY_LIMIT);
       if (s.isDirty && (!s.autoSave || unsaveable)) {
         e.preventDefault();
         e.returnValue = '';

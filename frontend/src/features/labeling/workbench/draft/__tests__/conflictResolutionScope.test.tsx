@@ -4,7 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../../../../api/client';
-import type { DatasetInfo, DatasetItem, SegPolygon } from '../../../../../api/types';
+import type { BrushMask, DatasetInfo, DatasetItem, SegPolygon } from '../../../../../api/types';
 import type { WorkbenchLease, WorkbenchState } from '../../session';
 import type { ConflictIntent, ConflictModalState, LabelState } from '../../types';
 import { useConflictResolution } from '../useConflictResolution';
@@ -23,7 +23,7 @@ const DATASET: DatasetInfo = {
   zip_sha256: '',
 };
 
-const EMPTY_DRAFT: LabelState = { boxes: [], polygons: [] };
+const EMPTY_DRAFT: LabelState = { boxes: [], polygons: [], brush_masks: [] };
 
 function makeItem(id: number, version: number, overrides: Partial<DatasetItem> = {}): DatasetItem {
   return {
@@ -44,6 +44,7 @@ function makeItem(id: number, version: number, overrides: Partial<DatasetItem> =
     box_count: 0,
     polygons: [],
     polygon_count: 0,
+    brush_masks: [],
     annotation_version: version,
     annotation_source: 'human',
     annotation_author: '',
@@ -207,6 +208,11 @@ const SHARED_POLYGON: SegPolygon = {
     [0.3, 0.5],
   ],
 };
+const SHARED_BRUSH: BrushMask = {
+  id: 'shared',
+  cls: 0,
+  mask: { format: 'rle', width: 4, height: 1, data: 'AAID' },
+};
 
 describe('useConflictResolution activation-scoped modal cleanup', () => {
   it('closes a stale conflict modal after switching items (A->B) and notifies nothing', () => {
@@ -260,12 +266,13 @@ describe('useConflictResolution merge fixes', () => {
     rerender();
   });
 
-  it('mergeAndSave clears undo/redo history and resolves region ids', async () => {
+  it('mergeAndSave clears undo/redo history and resolves cross-shape region_id collisions', async () => {
     const item = makeItem(1, 1);
     const serverItem = makeItem(1, 2, { polygons: [SHARED_POLYGON], polygon_count: 1 });
     const draft: LabelState = {
       boxes: [],
-      polygons: [SHARED_POLYGON],
+      polygons: [],
+      brush_masks: [SHARED_BRUSH],
     };
     const { result } = renderHook(() =>
       useHarness({ item, serverItem, draft, isSeg: true }),
@@ -282,15 +289,20 @@ describe('useConflictResolution merge fixes', () => {
     expect(h.notify).toHaveBeenCalledWith('已智能合并并保存为新版本');
     const payload = h.submitMut.mock.calls[0][0] as {
       polygons: SegPolygon[];
+      brushMasks: BrushMask[];
     };
-    const ids = payload.polygons.map((p) => p.id);
+    const ids = [
+      ...payload.polygons.map((p) => p.id),
+      ...payload.brushMasks.map((b) => b.id),
+    ];
     expect(ids).toContain('shared');
     expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
     expect(payload.polygons[0].id).toBe('shared');
+    expect(payload.brushMasks[0].id).not.toBe('shared');
     // Merged draft written to the canvas carries the resolved ids as well.
     const setDraftCall = h.stateRefs.setDraft.mock.calls[0][0] as LabelState;
-    expect(setDraftCall.polygons[0].id).toBe('shared');
+    expect(setDraftCall.brush_masks[0].id).not.toBe('shared');
   });
 
   it('advances the queue after a review-intent merge save succeeds', async () => {

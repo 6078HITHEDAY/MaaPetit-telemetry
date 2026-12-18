@@ -23,7 +23,7 @@ export type DraftSyncState = Pick<
   >;
 
 function emptyDraft() {
-  return { boxes: [], polygons: [] };
+  return { boxes: [], polygons: [], brush_masks: [] };
 }
 
 /**
@@ -77,6 +77,7 @@ export function useDraftSync({
         ackedSeqRef.current === 0 &&
         currentDraft.boxes.length === 0 &&
         currentDraft.polygons.length === 0 &&
+        currentDraft.brush_masks.length === 0 &&
         !isDirty;
       if (alreadyCleared) return;
       loadedItemRef.current = null;
@@ -124,7 +125,7 @@ export function useDraftSync({
       savedSeqRef.current = 0;
       ackedSeqRef.current = 0;
       setIsDirty(false);
-    } else if (versionChanged && !isDirty) {
+    } else if (versionChanged && !isDirty && !runtime.strokeActiveRef.current) {
       loadedItemRef.current = { id: activeItem.id, ver: activeItem.annotation_version };
       loadedVersionRef.current = activeItem.annotation_version || 0;
       const nextDraft = draftFromItem(activeItem);
@@ -134,7 +135,7 @@ export function useDraftSync({
       // applied safely (undoing them would resurrect stale server geometry).
       setUndoStack([]);
       setRedoStack([]);
-    } else if (versionChanged) {
+    } else if (versionChanged && !runtime.strokeActiveRef.current) {
       loadedItemRef.current = { id: activeItem.id, ver: activeItem.annotation_version };
     }
   }, [

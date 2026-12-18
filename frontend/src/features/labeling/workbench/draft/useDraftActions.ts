@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import type { DatasetItem } from '../../../../api/types';
 import type { DraftAccess } from './runtime';
-import { annotationErrorNotice } from './saveDraft';
+import { annotationErrorNotice, brushMaskSaveError } from './saveDraft';
 import type { AnnotationMutations } from './useAnnotationMutations';
 
 /** Save-now command used by Ctrl/Cmd+S, toolbar save and switch/flush flows. */
@@ -14,6 +14,7 @@ export function useDraftActions({
   draftAccess,
   notify,
   getActivationEpoch,
+  isStrokeActive,
 }: {
   activeItem: DatasetItem | undefined;
   lockedByOther: boolean;
@@ -28,6 +29,7 @@ export function useDraftActions({
   draftAccess: DraftAccess;
   notify: (msg: string) => void;
   getActivationEpoch?: () => number;
+  isStrokeActive?: () => boolean;
 }) {
   const saveDraftNow = useCallback(
     // keepLock=true saves (Ctrl/Cmd+S etc.) must keep the retained off-page snapshot alive;
@@ -42,6 +44,13 @@ export function useDraftActions({
       }
       if (lockedByOther) {
         notify('当前只读状态下无法保存草稿');
+        return false;
+      }
+      if (isStrokeActive?.()) return false;
+      const draft = draftAccess.read();
+      const validationError = brushMaskSaveError(draft.brush_masks, { polygons: draft.polygons });
+      if (validationError) {
+        notify(validationError);
         return false;
       }
       const targetItemId = activeItem.id;
@@ -74,6 +83,7 @@ export function useDraftActions({
       draftAccess,
       getActivationEpoch,
       handleSubmitError,
+      isStrokeActive,
       lockedByOther,
       needsRevalidation,
       notify,

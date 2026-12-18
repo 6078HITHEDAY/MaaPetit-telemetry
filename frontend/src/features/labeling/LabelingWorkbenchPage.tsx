@@ -62,7 +62,7 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
   const draftAccess = draftRuntime.access;
   const {
     selectedId, pendingLocateId, isDirty, autoSave, draft, imgLoadState, drawingPoly, hiddenKeys,
-    lockedKeys, selectedTarget, tool,
+    lockedKeys, selectedTarget, tool, brushSize,
   } = state;
   const notify = useCallback((msg: string) => state.setToastMsg(msg), [state.setToastMsg]);
 
@@ -116,13 +116,15 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
   useDraftSync({ state, runtime: draftRuntime, activeItem, isDirty });
 
   const suppressServerMask =
-    isSeg && (draft.polygons.length > 0 || isDirty || drawingPoly.length > 0);
+    isSeg &&
+    (draft.polygons.length > 0 || draft.brush_masks.length > 0 || isDirty ||
+      drawingPoly.length > 0 || state.liveBrushRef.current !== null || draftRuntime.strokeActiveRef.current);
 
   const canvas = useWorkbenchCanvasStack({
-    state, draftAccess, activeItem, dataset, isSeg,
-    readOnly, canvasReady, suppressServerMask, interactionBlocked, clsLabelOf,
+    state, draftAccess, strokeActiveRef: draftRuntime.strokeActiveRef, activeItem, dataset, isSeg,
+    readOnly, canvasReady, suppressServerMask, interactionBlocked, clsLabelOf, notify,
   });
-  const { canvasRefs, editing, drawCanvas, actualSize, selectedBox } = canvas;
+  const { canvasRefs, editing, drawCanvas, brush, abortActiveStroke, actualSize, selectedBox } = canvas;
 
   const mutations = useAnnotationMutations({
     state, runtime: draftRuntime, session, datasetId, activeItem, dataset, draft, clientSessionId,
@@ -138,6 +140,7 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
   const { saveDraftNow } = useDraftActions({
     activeItem, lockedByOther: saveBlocked, needsRevalidation, submitMut, handleSubmitError,
     draftAccess, notify, getActivationEpoch: () => draftRuntime.activationEpochRef.current,
+    isStrokeActive: () => draftRuntime.strokeActiveRef.current,
   });
 
   const navigation = useWorkbenchNavigation({
@@ -156,7 +159,7 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
 
   const pointer = usePointerInteraction({
     state, dragRef: canvasRefs.dragRef, draftAccess, isSeg, lockedByOther: readOnly, canvasReady,
-    editing, drawCanvas, activeItemId: activeItem?.id ?? null,
+    editing, brush, drawCanvas, activeItemId: activeItem?.id ?? null,
   });
 
   const onReviewAdvance = useCallback(
@@ -191,14 +194,14 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
     // of cancelling forever because saveDraftNow() returns false in a status-blocked state.
     draftLockedByOther: saveBlocked, canReview, navigate, qc, submitMut, reviewMut,
     releaseMut: mutations.releaseMut, handleSubmitError, saveDraftNow, advanceToNextAvailable,
-    notify,
+    abortStroke: abortActiveStroke, notify,
   });
   const { leaveTo, takeoverSameTab, forceTakeover, submitForReview, markNeedsChanges } = headerActions;
 
   const commands = useWorkbenchCommands({
     state, activeItem, selectedId, isDirty, saveBlocked, switchToItem, discardPendingSwitch,
     saveAndSwitch, changePage, goPrev, goNext, claimNextAndSelect, verifyAndNext,
-    handleStatusFilterChange, leaveTo, saveDraftNow, actualSize,
+    handleStatusFilterChange, leaveTo, abortActiveStroke, saveDraftNow, actualSize,
   });
 
   useKeyboardShortcuts({
@@ -211,13 +214,14 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
     pickerInputRef,
   });
 
-  const shapesCount = isSeg ? draft.polygons.length : draft.boxes.length;
+  const shapesCount = isSeg ? draft.polygons.length + draft.brush_masks.length : draft.boxes.length;
   const regionKeys = allRegionKeys(draft);
   const allHidden = shapesCount > 0 && regionKeys.length > 0 && regionKeys.every((k) => hiddenKeys.has(k));
   const selectedEditable =
     selectedTarget !== null && !readOnly && !isTargetLocked(selectedTarget, lockedKeys);
   const toolSwitch = useToolSwitch({
     state, draft, allHidden, lockedKeys, lockedByOther: readOnly, editing,
+    abortStroke: abortActiveStroke,
   });
 
   const itemLeases = useMemo(() => {
@@ -234,7 +238,7 @@ function LabelingWorkbenchInner({ me, datasetId }: { me: MeResponse; datasetId: 
 
   const modeHint = getModeHint({
     activeItem, lockedByOther, isSameUserOtherTab, lockOwnerDisplay, statusBlocked, isInReview,
-    canReview, retainedReadOnly, needsRevalidation, leaseState, leaseInvalid, isSeg, tool,
+    canReview, retainedReadOnly, needsRevalidation, leaseState, leaseInvalid, isSeg, tool, brushSize,
   });
   const imageListHeight = useWorkbenchImageListHeight(datasetId);
 

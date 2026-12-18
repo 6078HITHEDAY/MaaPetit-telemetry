@@ -77,6 +77,8 @@ export function useCanvasStateSync({
       setCanvasCursor('default');
     } else if (tool === 'draw') {
       setCanvasCursor('crosshair');
+    } else if (tool === 'brush' || tool === 'eraser') {
+      setCanvasCursor('none');
     } else {
       setCanvasCursor('default');
     }

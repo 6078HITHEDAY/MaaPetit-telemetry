@@ -93,7 +93,8 @@ export function remapBoxViewKeys(keys: ReadonlySet<string>, indexMap: readonly n
 
 export function draftHasTarget(draft: LabelState, target: ShapeTarget): boolean {
   if (target.kind === 'box') return target.idx >= 0 && target.idx < draft.boxes.length;
-  return draft.polygons.some((p) => p.id === target.id);
+  if (target.kind === 'polygon') return draft.polygons.some((p) => p.id === target.id);
+  return draft.brush_masks.some((b) => b.id === target.id);
 }
 
 function translateBoxWithinBounds(orig: YoloBox, dx: number, dy: number): YoloBox {

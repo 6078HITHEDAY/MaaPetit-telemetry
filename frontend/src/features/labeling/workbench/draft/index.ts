@@ -18,10 +18,29 @@ export { resolveCrossShapeRegionIds } from '../../labelHelpers';
 export { classifySubmitError } from './conflict';
 export type { SubmitErrorClassification } from './conflict';
 export {
+  MAX_BRUSH_DIMENSION,
+  MAX_BRUSH_ENCODED_BYTES_PER_MASK,
+  MAX_BRUSH_MASKS,
+  MAX_BRUSH_PIXELS_PER_MASK,
+  MAX_BRUSH_RUNS_PER_MASK,
+  countRlePaintedPixels,
+  decodeMaskBits,
+  decodeRleRuns,
+  encodeMaskBitsToRle,
+  encodeRleRuns,
+  runsToMaskBits,
+  validateBrushMaskClassIds,
+  verifyRleMask,
+} from './rleCodec';
+export type { DecodeRleOptions } from './rleCodec';
+export {
   REGION_ID_RE,
   allRegionKeys,
   boxKey,
+  brushKey,
+  ensureBrushMaskIds,
   ensurePolygonIds,
+  findBrushById,
   findPolygonById,
   generateRegionId,
   isTargetHidden,

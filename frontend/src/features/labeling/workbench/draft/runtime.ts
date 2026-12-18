@@ -40,6 +40,8 @@ export interface DraftRuntime {
   unloadKeepaliveSentRef: MutableRefObject<boolean>;
   pendingNoticeRef: MutableRefObject<string | null>;
   latestSaveRef: MutableRefObject<SaveSnapshot>;
+  /** True between brush pointerdown and pointerup; autosave pauses while a stroke is live. */
+  strokeActiveRef: MutableRefObject<boolean>;
   /** Monotonic activation generation; bumped whenever the active dataset/item key changes. */
   activationEpochRef: MutableRefObject<number>;
   access: DraftAccess;
@@ -86,7 +88,7 @@ export function isDraftItemActive(
  * receives `access`, and other modules go through session commands or narrow callbacks.
  */
 export function useDraftRuntime(clientSessionId: string): DraftRuntime {
-  const draftRef = useRef<LabelState>({ boxes: [], polygons: [] });
+  const draftRef = useRef<LabelState>({ boxes: [], polygons: [], brush_masks: [] });
   const loadedItemRef = useRef<{ id: number; ver: number } | null>(null);
   const loadedVersionRef = useRef<number>(0);
   const editSeqRef = useRef(0);
@@ -98,6 +100,7 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
   const unloadKeepaliveSentRef = useRef(false);
   // Queued by background saves that finished while the tab was hidden; shown once it is visible.
   const pendingNoticeRef = useRef<string | null>(null);
+  const strokeActiveRef = useRef(false);
   const activationKeyRef = useRef<string | null>(null);
   const activationEpochRef = useRef(0);
   const latestSaveRef = useRef<SaveSnapshot>({
@@ -105,6 +108,7 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
     taskType: undefined,
     boxes: [],
     polygons: [],
+    brush_masks: [],
     baseVersion: 0,
     clientSessionId,
     isDirty: false,
@@ -159,6 +163,7 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
         taskType: snapshot.dataset?.task_type,
         boxes: snapshot.draft.boxes,
         polygons: snapshot.draft.polygons,
+        brush_masks: snapshot.draft.brush_masks,
         baseVersion: loadedVersionRef.current,
         clientSessionId,
         isDirty: snapshot.isDirty,
@@ -201,6 +206,7 @@ export function useDraftRuntime(clientSessionId: string): DraftRuntime {
     unloadKeepaliveSentRef,
     pendingNoticeRef,
     latestSaveRef,
+    strokeActiveRef,
     activationEpochRef,
     access,
     applyRenderSnapshot,

@@ -62,7 +62,7 @@ export function WorkbenchCanvas({
             <canvas
               ref={canvasRef}
               role="application"
-              aria-label={isSeg ? '语义分割标注画布：绘制与编辑多边形区域' : '目标框标注画布：绘制与编辑目标框'}
+              aria-label={isSeg ? '语义分割标注画布：绘制与编辑多边形、画笔区域' : '目标框标注画布：绘制与编辑目标框'}
               tabIndex={activeItem ? 0 : -1}
               className="w-full h-full block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
               style={{ cursor: canvasReady ? canvasCursor : 'default' }}

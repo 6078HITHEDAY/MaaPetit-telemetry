@@ -9,6 +9,7 @@ import {
 import type { DraftAccess } from '../draft';
 import type { WorkbenchState } from '../session';
 import type { LabelState, ShapeTarget } from '../types';
+import { removeBrushBitmapEntryByBrushId } from './brushBitmapCache';
 import { draftHasTarget } from './shapeGeometry';
 import {
   appendBoxDraft,
@@ -170,6 +171,7 @@ export function useShapeEditing({
         };
         setHiddenKeys(dropKey);
         setLockedKeys(dropKey);
+        if (target.kind === 'brush') removeBrushBitmapEntryByBrushId(target.id);
       }
       resetTransientSelection();
     },

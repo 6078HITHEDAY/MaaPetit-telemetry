@@ -610,6 +610,14 @@ async def _execute_tool(
             else:
                 results.append({"item_id": iid, "ok": False, "error": "invalid_polygons"})
                 continue
+            brush_raw = entry.get("brush_masks")
+            if brush_raw is None:
+                brush_val: list[Any] | None = None
+            elif isinstance(brush_raw, list):
+                brush_val = brush_raw
+            else:
+                results.append({"item_id": iid, "ok": False, "error": "invalid_brush_masks"})
+                continue
             code, payload = await submit_annotation(
                 db,
                 settings,
@@ -619,6 +627,7 @@ async def _execute_tool(
                 source="ai_mcp",
                 boxes=boxes_val,
                 polygons=polygons_val,
+                brush_masks=brush_val,
                 model_hint=str(entry.get("model_hint") or "mcp-agent"),
                 confidence=entry.get("confidence"),
                 note=str(entry.get("note") or ""),
