@@ -1,8 +1,8 @@
 import { useCallback } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { NavigateFunction } from 'react-router-dom';
-import { api } from '../../../../api/client';
-import { isItemLocked, lockConflictData } from '../../../../api/errors';
+import { api, friendlyApiError } from '../../../../api/client';
+import { apiErrorCode, isItemLocked, lockConflictData } from '../../../../api/errors';
 import type { DatasetItem } from '../../../../api/types';
 import type { SubmitErrorHandler } from '../draft/errorRouting';
 import type { AnnotationMutations } from '../draft/useAnnotationMutations';
@@ -28,6 +28,7 @@ export function useWorkbenchHeaderActions({
   autoSave,
   readOnly,
   saveBlocked,
+  canEditApproved,
   canReviewItem,
   navigate,
   qc,
@@ -50,6 +51,7 @@ export function useWorkbenchHeaderActions({
   autoSave: boolean;
   readOnly: boolean;
   saveBlocked: boolean;
+  canEditApproved: boolean;
   canReviewItem: boolean;
   navigate: NavigateFunction;
   qc: QueryClient;
@@ -104,8 +106,50 @@ export function useWorkbenchHeaderActions({
     [activeItem, autoSave, cancelActiveDrag, isDirty, navigate, releaseCurrentIfClean, saveBlocked, saveDraftNow, state],
   );
 
+  const startEditApproved = useCallback(async () => {
+    cancelActiveDrag();
+    if (!activeItem || activeItem.status !== 'approved' || !canEditApproved) return;
+    const targetId = activeItem.id;
+    try {
+      const res = await api.claimItem({ itemId: targetId, clientSessionId });
+      if (!isMounted() || !isActiveItem(targetId)) {
+        if (!isMounted() || !isLeaseHeldFor(targetId)) {
+          void api.releaseItem({ itemId: targetId, clientSessionId }).catch(() => {});
+        }
+        return;
+      }
+      adoptLease(targetId, res.item, { version: !isDirty ? 'set' : null, allowApprovedEdit: true });
+      qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
+      notify('已解锁重新编辑（完成后按 Space 保存）');
+    } catch (err) {
+      if (!isMounted() || !isActiveItem(targetId)) return;
+      if (isItemLocked(err)) {
+        const lock = lockConflictData(err);
+        if (lock) markLockedByOther(lock, targetId);
+        notify(lock?.sameUserOtherTab ? '你已在另一标签页编辑此图' : `正由 @${lock?.owner || '他人'} 编辑中`);
+        return;
+      }
+      const code = apiErrorCode(err);
+      notify(code ? friendlyApiError(code) : '进入重新编辑失败');
+    }
+  }, [
+    activeItem,
+    adoptLease,
+    canEditApproved,
+    cancelActiveDrag,
+    clientSessionId,
+    datasetId,
+    isActiveItem,
+    isDirty,
+    isLeaseHeldFor,
+    isMounted,
+    markLockedByOther,
+    notify,
+    qc,
+  ]);
+
   const takeoverSameTab = useCallback(async () => {
-    if (!activeItem || activeItem.status === 'approved') return;
+    if (!activeItem || (activeItem.status === 'approved' && !canEditApproved)) return;
     const targetId = activeItem.id;
     try {
       const res = await api.claimItem({
@@ -119,13 +163,17 @@ export function useWorkbenchHeaderActions({
         }
         return;
       }
-      if (res.item?.status === 'approved') {
+      const isApprovedItem = res.item?.status === 'approved';
+      if (isApprovedItem && !canEditApproved) {
         patchItem(res.item);
         void api.releaseItem({ itemId: targetId, clientSessionId }).catch(() => {});
         notify('样本已通过审核（只读），无法接管编辑');
         return;
       }
-      adoptLease(targetId, res.item, { version: !isDirty ? 'set' : null });
+      adoptLease(targetId, res.item, {
+        version: !isDirty ? 'set' : null,
+        allowApprovedEdit: isApprovedItem && canEditApproved,
+      });
       qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
       notify('已在当前标签页接管编辑权');
     } catch {
@@ -134,6 +182,7 @@ export function useWorkbenchHeaderActions({
   }, [
     activeItem,
     adoptLease,
+    canEditApproved,
     clientSessionId,
     datasetId,
     isActiveItem,
@@ -146,7 +195,7 @@ export function useWorkbenchHeaderActions({
   ]);
 
   const forceTakeover = useCallback(async () => {
-    if (!activeItem || activeItem.status === 'approved') return;
+    if (!activeItem || (activeItem.status === 'approved' && !canEditApproved)) return;
     const targetId = activeItem.id;
     try {
       await releaseMut.mutateAsync({ id: targetId, force: true });
@@ -178,18 +227,23 @@ export function useWorkbenchHeaderActions({
       }
       return;
     }
-    if (res.item?.status === 'approved') {
+    const isApprovedItem = res.item?.status === 'approved';
+    if (isApprovedItem && !canEditApproved) {
       patchItem(res.item);
       void api.releaseItem({ itemId: targetId, clientSessionId }).catch(() => {});
       notify('样本已通过审核（只读），无法接管编辑');
       return;
     }
-    adoptLease(targetId, res.item, { version: !isDirty ? 'set' : null });
+    adoptLease(targetId, res.item, {
+      version: !isDirty ? 'set' : null,
+      allowApprovedEdit: isApprovedItem && canEditApproved,
+    });
     qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
     notify('已强制接管编辑权');
   }, [
     activeItem,
     adoptLease,
+    canEditApproved,
     clearLease,
     clientSessionId,
     datasetId,
@@ -219,7 +273,8 @@ export function useWorkbenchHeaderActions({
         preserveRetained: leavingFilter,
         seq: runtime.editSeqRef.current,
       });
-      notify('已提交审核');
+      state.pushRecentDone({ id: activeItem.id, name: activeItem.name });
+      notify('已提交审核（Shift+A 可回改）');
       const nextStatus = res.item?.status ?? 'in_review';
       if (filter && filter !== nextStatus) {
         await advanceAfterComplete(activeItem.id);
@@ -235,7 +290,7 @@ export function useWorkbenchHeaderActions({
     notify,
     readOnly,
     runtime.editSeqRef,
-    state.statusFilter,
+    state,
     submitMut,
   ]);
 
@@ -274,6 +329,7 @@ export function useWorkbenchHeaderActions({
 
   return {
     leaveTo,
+    startEditApproved,
     takeoverSameTab,
     forceTakeover,
     submitForReview,

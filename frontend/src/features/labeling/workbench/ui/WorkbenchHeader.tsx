@@ -26,8 +26,13 @@ export function WorkbenchHeader({
   canRedo,
   editBlocked,
   canReviewItem,
+  canEditApproved,
+  approvedEditUnlocked,
+  hasRecentDone,
   onNavigateBack,
   onNavigateOrganize,
+  onStartEditApproved,
+  onGoLastLabeled,
   onTakeoverSameTab,
   onClaimNext,
   onForceTakeover,
@@ -61,8 +66,13 @@ export function WorkbenchHeader({
   canRedo: boolean;
   editBlocked: boolean;
   canReviewItem: boolean;
+  canEditApproved: boolean;
+  approvedEditUnlocked: boolean;
+  hasRecentDone: boolean;
   onNavigateBack: () => void;
   onNavigateOrganize: () => void;
+  onStartEditApproved: () => void;
+  onGoLastLabeled: () => void;
   onTakeoverSameTab: () => void;
   onClaimNext: () => void;
   onForceTakeover: () => void;
@@ -74,18 +84,21 @@ export function WorkbenchHeader({
   onOpenHistory: () => void;
   onOpenShortcuts: () => void;
 }) {
+  const approvedLocked = activeItem?.status === 'approved' && !approvedEditUnlocked;
   const showClaimingBanner =
     !lockedByOther &&
     !leaseInvalid &&
     activeItem &&
-    activeItem.status !== 'approved' &&
+    !approvedLocked &&
     (leaseState === 'claiming' || leaseState === 'verifying');
   const showRetryBanner =
     !lockedByOther &&
     !leaseInvalid &&
     activeItem &&
-    activeItem.status !== 'approved' &&
+    !approvedLocked &&
     (needsRevalidation || leaseState === 'idle');
+  const showReopenApprovedBtn =
+    Boolean(activeItem) && approvedLocked && canEditApproved && !lockedByOther && !leaseInvalid;
 
   return (
     <header className="h-12 shrink-0 flex items-center justify-between gap-3 px-4 border-b border-[var(--border)] bg-[var(--bg-deep)]">
@@ -187,6 +200,34 @@ export function WorkbenchHeader({
           </div>
         )}
 
+        {showReopenApprovedBtn && (
+          <button
+            type="button"
+            className="mp-btn mp-btn-primary h-8 px-3"
+            onClick={onStartEditApproved}
+            title="解锁并重新编辑此已通过样本"
+          >
+            <AppIcon name="pen" color="#FFFFFF" />
+            <span>重新编辑</span>
+          </button>
+        )}
+
+        {approvedEditUnlocked && (
+          <span className="mp-tag mp-tag-accent shrink-0">重新编辑中</span>
+        )}
+
+        {hasRecentDone && (
+          <button
+            type="button"
+            className="mp-btn h-8 px-2.5"
+            onClick={onGoLastLabeled}
+            title="回到上一张我刚标完的图 (Shift+A)"
+          >
+            <AppIcon name="arrowLeft" />
+            <span className="hidden xl:inline">回刚标的</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="mp-btn h-8 px-2"
@@ -214,8 +255,13 @@ export function WorkbenchHeader({
             className="mp-btn h-8 px-3"
             disabled={editBlocked || submitPending}
             onClick={onSubmitReview}
+            title={
+              me.permissions.annotation_review
+                ? '提交到待审核队列供他人复核（不直接通过）'
+                : '提交当前标注等待审核'
+            }
           >
-            提交审核
+            {me.permissions.annotation_review ? '转待审核' : '提交审核'}
           </button>
         )}
 

@@ -14,6 +14,7 @@ export interface DraftRuntimeSyncInput {
   needsRevalidation: boolean;
   datasetId: string;
   status: string;
+  approvedEditable: boolean;
 }
 
 /**
@@ -49,6 +50,7 @@ export function useDraftRuntime(clientSessionId: string) {
     needsRevalidation: false,
     datasetId: '',
     status: '',
+    approvedEditable: false,
   });
 
   const syncServerVersion = useCallback(
@@ -96,6 +98,7 @@ export function useDraftRuntimeSync(runtime: DraftRuntime, input: DraftRuntimeSy
     needsRevalidation,
     datasetId,
     status,
+    approvedEditable,
   } = input;
 
   useLayoutEffect(() => {
@@ -122,6 +125,7 @@ export function useDraftRuntimeSync(runtime: DraftRuntime, input: DraftRuntimeSy
       needsRevalidation,
       datasetId,
       status,
+      approvedEditable,
     };
   }, [
     runtime,
@@ -137,6 +141,7 @@ export function useDraftRuntimeSync(runtime: DraftRuntime, input: DraftRuntimeSy
     needsRevalidation,
     datasetId,
     status,
+    approvedEditable,
   ]);
 }
 

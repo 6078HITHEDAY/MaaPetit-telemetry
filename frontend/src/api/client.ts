@@ -45,6 +45,9 @@ export interface DatasetItemsQuery {
   limit?: number;
   signal?: AbortSignal;
   availableOnly?: boolean;
+  mine?: boolean;
+  author?: string;
+  sort?: 'id' | 'recent';
   clientSessionId?: string;
   locateItemId?: number;
 }
@@ -238,6 +241,9 @@ export const api = {
     limit = 60,
     signal,
     availableOnly = false,
+    mine = false,
+    author = '',
+    sort,
     clientSessionId = '',
     locateItemId,
   }: DatasetItemsQuery) => {
@@ -246,6 +252,9 @@ export const api = {
     if (status) qs.set('status', status);
     if (q) qs.set('q', q);
     if (availableOnly) qs.set('available_only', 'true');
+    if (mine) qs.set('mine', 'true');
+    if (author) qs.set('author', author);
+    if (sort) qs.set('sort', sort);
     if (clientSessionId) qs.set('client_session_id', clientSessionId);
     if (locateItemId !== undefined) qs.set('locate_item_id', String(locateItemId));
     return request<DatasetItemsResponse>(
@@ -509,6 +518,7 @@ const API_ERROR_MESSAGES: Record<string, string> = {
   dataset_not_found: '未找到指定的数据集',
   release_not_found: '未找到对应的版本快照记录',
   release_archive_missing: '快照归档文件已丢失或尚未生成',
+  approved_annotation_locked: '该已通过样本仅允许审核者或原标注者本人重新编辑',
   forbidden: '当前账号权限不足，无法执行此操作',
   unauthorized: '登录状态已失效，请刷新页面重新登录',
 };

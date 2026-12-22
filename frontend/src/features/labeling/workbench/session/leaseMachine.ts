@@ -28,6 +28,8 @@ export interface LeaseMachineState {
   leaseInvalid: boolean;
   /** Last active item id whose activation was evaluated; distinguishes reselect from status change. */
   lastClaimItemId: number | null;
+  /** Item id explicitly unlocked by the user for re-editing even though its status is `approved`. */
+  approvedEditItemId: number | null;
 }
 
 export type LeaseEvent =
@@ -51,7 +53,7 @@ export type LeaseEvent =
   | { type: 'heartbeatSucceeded'; itemId: number }
   | { type: 'reclaimStarted'; itemId?: number }
   | { type: 'reclaimFinished'; itemId?: number }
-  | { type: 'adoptLease'; itemId: number; retained?: boolean }
+  | { type: 'adoptLease'; itemId: number; retained?: boolean; allowApprovedEdit?: boolean }
   | { type: 'markIntentionalRelease'; itemId: number }
   | { type: 'clearLease'; itemId?: number }
   | { type: 'markLeaseInvalid'; itemId: number }
@@ -79,6 +81,7 @@ export function createLeaseMachineState(): LeaseMachineState {
     needsRevalidation: false,
     leaseInvalid: false,
     lastClaimItemId: null,
+    approvedEditItemId: null,
   };
 }
 
@@ -137,6 +140,7 @@ function reduceActivate(
         needsRevalidation: false,
         leaseInvalid: false,
         lastClaimItemId: null,
+        approvedEditItemId: null,
       },
       effects: [],
     };
@@ -144,6 +148,11 @@ function reduceActivate(
 
   const itemId = item.id;
   const selectionChanged = state.lastClaimItemId !== itemId;
+  const approvedEditItemId = selectionChanged
+    ? null
+    : item.status === 'approved' && state.approvedEditItemId === itemId
+      ? itemId
+      : null;
   const base: LeaseMachineState = {
     ...state,
     buffer: { ...state.buffer, activeItem: item, backing },
@@ -152,13 +161,14 @@ function reduceActivate(
     needsRevalidation: false,
     leaseInvalid: false,
     lastClaimItemId: itemId,
+    approvedEditItemId,
   };
 
-  const blocked = isStatusBlocked(item.status);
-  const approved = item.status === 'approved';
+  const approvedLocked = item.status === 'approved' && approvedEditItemId !== itemId;
+  const blocked = item.status === 'in_review' || approvedLocked;
   const wasReleased = state.intentionallyReleased.has(itemId);
 
-  if (backing === 'page' && state.hasLease && state.claimedItemId === itemId && !approved) {
+  if (backing === 'page' && state.hasLease && state.claimedItemId === itemId && !approvedLocked) {
     return {
       state: {
         ...base,
@@ -173,7 +183,7 @@ function reduceActivate(
   if (
     backing === 'retained' &&
     !wasReleased &&
-    !approved &&
+    !approvedLocked &&
     state.hasLease &&
     state.claimedItemId === itemId &&
     state.retainedVerifiedId === itemId
@@ -203,7 +213,7 @@ function reduceActivate(
     };
   }
 
-  if (approved) return releaseState(base, state, itemId);
+  if (approvedLocked) return releaseState(base, state, itemId);
   if (wasReleased && blocked && !selectionChanged) return releaseState(base, state, itemId);
 
   return {
@@ -233,7 +243,8 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
     case 'retryClaim': {
       const active = state.buffer.activeItem;
       if (!active || active.id !== event.itemId) return { state, effects: [] };
-      if (active.status === 'approved' || state.leaseInvalid) return { state, effects: [] };
+      const approvedLocked = active.status === 'approved' && state.approvedEditItemId !== active.id;
+      if (approvedLocked || state.leaseInvalid) return { state, effects: [] };
       const retained = state.buffer.backing === 'retained';
       return {
         state: {
@@ -392,6 +403,11 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
         : state.buffer.activeItem?.id === event.itemId
           ? state.retainedVerifiedId
           : null;
+      const approvedEditItemId = event.allowApprovedEdit
+        ? event.itemId
+        : state.approvedEditItemId === event.itemId
+          ? event.itemId
+          : null;
       return {
         state: {
           ...state,
@@ -400,6 +416,7 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           intentionallyReleased: withoutReleaseMarker(state.intentionallyReleased, event.itemId),
           lockState: null,
           retainedVerifiedId,
+          approvedEditItemId,
           needsRevalidation: false,
           leaseInvalid: false,
           buffer: { ...state.buffer, leaseState: 'leased' },
@@ -414,6 +431,7 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
         state: {
           ...state,
           intentionallyReleased: withReleaseMarker(state.intentionallyReleased, event.itemId),
+          approvedEditItemId: state.approvedEditItemId === event.itemId ? null : state.approvedEditItemId,
           needsRevalidation: matchesActive ? false : state.needsRevalidation,
           leaseInvalid: matchesActive ? false : state.leaseInvalid,
         },
@@ -429,6 +447,10 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           : state.retainedVerifiedId === event.itemId
             ? null
             : state.retainedVerifiedId;
+      const approvedEditItemId =
+        event.itemId === undefined || state.approvedEditItemId === event.itemId
+          ? null
+          : state.approvedEditItemId;
       const phase = state.buffer.leaseState;
       const leaseState =
         matches && (phase === 'leased' || phase === 'claiming' || phase === 'verifying')
@@ -440,6 +462,7 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           hasLease: matches ? false : state.hasLease,
           claimedItemId: matches ? null : state.claimedItemId,
           retainedVerifiedId,
+          approvedEditItemId,
           needsRevalidation: matches ? false : state.needsRevalidation,
           leaseInvalid: matches ? false : state.leaseInvalid,
           buffer: { ...state.buffer, leaseState },
@@ -457,6 +480,7 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           claimedItemId: state.claimedItemId === event.itemId ? null : state.claimedItemId,
           retainedVerifiedId:
             state.retainedVerifiedId === event.itemId ? null : state.retainedVerifiedId,
+          approvedEditItemId: state.approvedEditItemId === event.itemId ? null : state.approvedEditItemId,
           lockState: null,
           needsRevalidation: false,
           leaseInvalid: true,
@@ -495,6 +519,10 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           ...state,
           hasLease: false,
           claimedItemId: matches ? null : state.claimedItemId,
+          approvedEditItemId:
+            event.itemId === undefined || state.approvedEditItemId === event.itemId
+              ? null
+              : state.approvedEditItemId,
           lockState: event.lock,
           needsRevalidation: false,
           leaseInvalid: false,
@@ -511,6 +539,7 @@ export function reduceLease(state: LeaseMachineState, event: LeaseEvent): LeaseT
           ...state,
           hasLease: false,
           claimedItemId: state.claimedItemId === event.itemId ? null : state.claimedItemId,
+          approvedEditItemId: state.approvedEditItemId === event.itemId ? null : state.approvedEditItemId,
           lockState: sameLock(state.lockState, event.lock) ? state.lockState : event.lock,
           needsRevalidation: false,
           leaseInvalid: false,

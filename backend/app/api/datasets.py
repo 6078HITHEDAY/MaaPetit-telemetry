@@ -250,6 +250,9 @@ async def api_datasets_items(
     offset: int = Query(0, ge=0),
     limit: int = Query(24, ge=1, le=120),
     available_only: bool = Query(False),
+    mine: bool = Query(False),
+    author: str = Query(""),
+    sort: str = Query("id"),
     client_session_id: str = Query(""),
     locate_item_id: int | None = Query(None),
     user: dict[str, Any] = Depends(require_permission("datasets")),
@@ -265,6 +268,9 @@ async def api_datasets_items(
         limit=limit,
         actor=user["login"],
         available_only=available_only,
+        mine=mine,
+        author=author,
+        sort=sort,
         client_session_id=client_session_id,
         locate_item_id=locate_item_id,
     )
@@ -395,6 +401,7 @@ async def api_item_claim(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    can_review = bool(user.get("permissions", {}).get("annotation_review"))
     code, payload = await claim_dataset_item(
         db,
         settings,
@@ -402,6 +409,7 @@ async def api_item_claim(
         actor=user["login"],
         session_id=body.client_session_id if body else "",
         allow_own_takeover=bool(body.takeover_own) if body else False,
+        actor_can_review=can_review,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -450,6 +458,7 @@ async def api_item_submit_annotation(
         session_id=body.client_session_id,
         keep_lock=body.keep_lock,
         force_overwrite=body.force_overwrite,
+        can_review=can_review,
     )
     return JSONResponse(status_code=code, content=payload)
 
@@ -472,6 +481,7 @@ async def api_item_rollback(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
+    can_review = bool(user.get("permissions", {}).get("annotation_review"))
     code, payload = await rollback_annotation(
         db,
         settings,
@@ -480,6 +490,7 @@ async def api_item_rollback(
         actor=user["login"],
         actor_tier=user["tier"],
         session_id=body.client_session_id,
+        can_review=can_review,
     )
     return JSONResponse(status_code=code, content=payload)
 

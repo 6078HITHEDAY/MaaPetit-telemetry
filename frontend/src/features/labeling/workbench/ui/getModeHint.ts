@@ -12,6 +12,8 @@ export interface ModeHintContext {
   leaseInvalid: boolean;
   canReview: boolean;
   canReviewItem: boolean;
+  canEditApproved: boolean;
+  approvedEditUnlocked: boolean;
   isSeg: boolean;
   tool: ToolMode;
 }
@@ -30,11 +32,17 @@ export function getModeHint({
   leaseInvalid,
   canReview,
   canReviewItem,
+  canEditApproved,
+  approvedEditUnlocked,
   isSeg,
   tool,
 }: ModeHintContext): string {
-  if (activeItem?.status === 'approved') {
-    return `只读模式：样本已通过审核，仅可查看标注${PAN_SUFFIX}`;
+  if (activeItem?.status === 'approved' && !approvedEditUnlocked) {
+    if (canEditApproved) {
+      return `只读模式：样本已通过审核，点击上方「重新编辑」可修改标注${PAN_SUFFIX}`;
+    }
+    const authorHint = activeItem.annotation_author ? `（由 @${activeItem.annotation_author} 标注）` : '';
+    return `只读模式：样本已通过审核${authorHint}，仅可查看标注${PAN_SUFFIX}`;
   }
   if (lockedByOther) {
     return isSameUserOtherTab
@@ -55,6 +63,9 @@ export function getModeHint({
   }
   if (leaseState === 'released') {
     return `只读模式：当前样本编辑租约已释放，重新选择或点击「重试获取锁」后可继续编辑${PAN_SUFFIX}`;
+  }
+  if (activeItem?.status === 'approved' && approvedEditUnlocked) {
+    return `重新编辑模式：修改后按 Space ${canReview ? '保存并维持通过' : '重新提交复核'} · Ctrl+S 保存草稿 · B 提亮暗图 · H 显隐标注${PAN_SUFFIX}`;
   }
   if (activeItem?.status === 'in_review') {
     if (canReviewItem) {

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -23,6 +23,7 @@ from app.services.dataset.datasets import _dataset_dict
 from app.services.dataset.locking import (
     available_lock_condition,
     is_lock_active,
+    normalize_actor,
 )
 
 
@@ -75,6 +76,9 @@ def _serialize_item_payload(
         ),
         "annotation_source": ann.source if ann else "",
         "annotation_author": ann.author if ann else "",
+        "annotation_updated_at": int(_as_utc(ann.created_at).timestamp())
+        if (ann and ann.created_at)
+        else 0,
         "review_note": item.review_note,
         "reviewed_by": item.reviewed_by,
     }
@@ -99,6 +103,9 @@ async def query_dataset_items(
     limit: int = 24,
     actor: str = "",
     available_only: bool = False,
+    mine: bool = False,
+    author: str = "",
+    sort: str = "id",
     client_session_id: str = "",
     locate_item_id: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -149,9 +156,31 @@ async def query_dataset_items(
             )
         )
 
+    author_filter = normalize_actor(actor) if mine else normalize_actor(author)
+    join_ann = bool(author_filter)
+    if join_ann:
+        conds.append(Annotation.author == author_filter)
+        if mine:
+            # Exclude bulk machine preannotations authored by the operator so
+            # "my labels" only surfaces items the user manually annotated.
+            conds.append(Annotation.source.in_(("human", "rollback")))
+
+    sort_mode = str(sort or "id").strip().lower()
+    if sort_mode not in ("id", "recent"):
+        sort_mode = "id"
+
+    def _from_items(stmt: Any) -> Any:
+        if join_ann:
+            return stmt.join(
+                Annotation, DatasetItem.current_annotation_id == Annotation.id
+            )
+        return stmt
+
     total_matched = int(
         (
-            await db.execute(select(func.count(DatasetItem.id)).where(*conds))
+            await db.execute(
+                _from_items(select(func.count(DatasetItem.id))).where(*conds)
+            )
         ).scalar_one()
         or 0
     )
@@ -166,23 +195,48 @@ async def query_dataset_items(
         # DatasetItem.id is a 32-bit integer on PostgreSQL: skip id probes that
         # cannot match any row instead of binding an out-of-range value.
         if is_valid_int32_id(target_id):
-            matched_id = (
-                await db.execute(
-                    select(DatasetItem.id).where(
-                        *conds, DatasetItem.id == target_id
-                    )
-                )
-            ).scalar_one_or_none()
-            if matched_id is not None:
-                found = True
-                before = (
+            if sort_mode == "recent":
+                ts_col = Annotation.created_at if join_ann else DatasetItem.updated_at
+                matched_row = (
                     await db.execute(
-                        select(func.count(DatasetItem.id)).where(
-                            *conds, DatasetItem.id < target_id
+                        _from_items(select(DatasetItem.id, ts_col)).where(
+                            *conds, DatasetItem.id == target_id
                         )
                     )
-                ).scalar_one()
-                index = int(before or 0)
+                ).one_or_none()
+                if matched_row is not None:
+                    found = True
+                    target_ts = matched_row[1]
+                    before = (
+                        await db.execute(
+                            _from_items(select(func.count(DatasetItem.id))).where(
+                                *conds,
+                                or_(
+                                    ts_col > target_ts,
+                                    (ts_col == target_ts) & (DatasetItem.id > target_id),
+                                ),
+                            )
+                        )
+                    ).scalar_one()
+                    index = int(before or 0)
+            else:
+                matched_id = (
+                    await db.execute(
+                        _from_items(select(DatasetItem.id)).where(
+                            *conds, DatasetItem.id == target_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if matched_id is not None:
+                    found = True
+                    before = (
+                        await db.execute(
+                            _from_items(select(func.count(DatasetItem.id))).where(
+                                *conds, DatasetItem.id < target_id
+                            )
+                        )
+                    ).scalar_one()
+                    index = int(before or 0)
         locate = {
             "item_id": target_id,
             "found": found,
@@ -193,12 +247,19 @@ async def query_dataset_items(
             "total_matched": total_matched,
         }
 
+    order_cols = (
+        (Annotation.created_at.desc(), DatasetItem.id.desc())
+        if (sort_mode == "recent" and join_ann)
+        else (DatasetItem.updated_at.desc(), DatasetItem.id.desc())
+        if sort_mode == "recent"
+        else (DatasetItem.id.asc(),)
+    )
     page_items = (
         (
             await db.execute(
-                select(DatasetItem)
+                _from_items(select(DatasetItem))
                 .where(*conds)
-                .order_by(DatasetItem.id.asc())
+                .order_by(*order_cols)
                 .offset(offset)
                 .limit(limit)
             )

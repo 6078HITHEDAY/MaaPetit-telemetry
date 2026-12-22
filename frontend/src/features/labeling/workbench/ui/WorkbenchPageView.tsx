@@ -8,6 +8,7 @@ import type {
   LabelPickerState,
   LabelState,
   LeasePhase,
+  ListScope,
   ToolMode,
 } from '../types';
 import { AnnotationPanel } from './AnnotationPanel';
@@ -24,6 +25,9 @@ export interface WorkbenchPageViewProps {
   isSeg: boolean;
   canReview: boolean;
   canReviewItem: boolean;
+  canEditApproved: boolean;
+  approvedEditUnlocked: boolean;
+  hasRecentDone: boolean;
   canManageClasses: boolean;
   items: DatasetItem[];
   activeItem: DatasetItem | undefined;
@@ -32,6 +36,7 @@ export interface WorkbenchPageViewProps {
   currentIdx: number;
   totalMatched: number;
   statusFilter: string;
+  listScope: ListScope;
   clientSessionId: string;
   hasPrevPage: boolean;
   hasNextPage: boolean;
@@ -91,6 +96,8 @@ export interface WorkbenchPageViewProps {
   clsLabelOf: (id: number) => string;
   onNavigateBack: () => void;
   onNavigateOrganize: () => void;
+  onStartEditApproved: () => void;
+  onGoLastLabeled: () => void;
   onTakeoverSameTab: () => void;
   onClaimNext: () => void;
   onForceTakeover: () => void;
@@ -138,6 +145,7 @@ export interface WorkbenchPageViewProps {
   onDuplicateShape: (idx: number) => void;
   onDeleteShape: (idx: number) => void;
   onStatusFilterChange: (next: string) => void;
+  onListScopeChange: (next: ListScope) => void;
   onSelectItem: (itemId: number) => void;
   onChangePage: (offset: number, select: 'first' | 'last') => void;
   onPickerInputChange: (value: string) => void;
@@ -186,8 +194,13 @@ export function WorkbenchPageView(p: WorkbenchPageViewProps) {
         canRedo={p.canRedo}
         editBlocked={p.editBlocked}
         canReviewItem={p.canReviewItem}
+        canEditApproved={p.canEditApproved}
+        approvedEditUnlocked={p.approvedEditUnlocked}
+        hasRecentDone={p.hasRecentDone}
         onNavigateBack={p.onNavigateBack}
         onNavigateOrganize={p.onNavigateOrganize}
+        onStartEditApproved={p.onStartEditApproved}
+        onGoLastLabeled={p.onGoLastLabeled}
         onTakeoverSameTab={p.onTakeoverSameTab}
         onClaimNext={p.onClaimNext}
         onForceTakeover={p.onForceTakeover}
@@ -204,6 +217,7 @@ export function WorkbenchPageView(p: WorkbenchPageViewProps) {
         <WorkbenchToolbar
           isSeg={p.isSeg}
           canReview={p.canReview}
+          approvedEditUnlocked={p.approvedEditUnlocked}
           hasPrevPage={p.hasPrevPage}
           hasNextPage={p.hasNextPage}
           currentIdx={p.currentIdx}
@@ -296,12 +310,14 @@ export function WorkbenchPageView(p: WorkbenchPageViewProps) {
             currentIdx={p.currentIdx}
             totalMatched={p.totalMatched}
             statusFilter={p.statusFilter}
+            listScope={p.listScope}
             meLogin={p.me.login}
             clientSessionId={p.clientSessionId}
             hasPrevPage={p.hasPrevPage}
             hasNextPage={p.hasNextPage}
             fileBtnRefs={p.fileBtnRefs}
             onStatusFilterChange={p.onStatusFilterChange}
+            onListScopeChange={p.onListScopeChange}
             onSelectItem={p.onSelectItem}
             onChangePage={p.onChangePage}
           />

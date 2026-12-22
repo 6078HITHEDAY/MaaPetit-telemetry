@@ -36,6 +36,7 @@ export function useKeyboardShortcuts({
     saveDraftNow: () => Promise<boolean>;
     goPrev: () => void;
     goNext: () => void;
+    goLastLabeled: () => Promise<void>;
     claimNextAndSelect: () => Promise<void>;
     verifyAndNext: () => Promise<void>;
   };
@@ -68,7 +69,7 @@ export function useKeyboardShortcuts({
     setShowMaskOverlay,
   } = state;
   const { undo, redo, assignShapeClass, cancelNewPicker, duplicateShape, deleteShape, finishPolygon } = editing;
-  const { saveDraftNow, goPrev, goNext, claimNextAndSelect, verifyAndNext } = navigation;
+  const { saveDraftNow, goPrev, goNext, goLastLabeled, claimNextAndSelect, verifyAndNext } = navigation;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -179,6 +180,10 @@ export function useKeyboardShortcuts({
         setTwoClickAnchor(null);
         setDrawingPoly([]);
         clearHover();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && lower === 'a') {
+        e.preventDefault();
+        cancelActiveDrag();
+        void goLastLabeled();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (lower === 'a' || e.key === 'ArrowLeft')) {
         e.preventDefault();
         cancelActiveDrag();
@@ -273,6 +278,7 @@ export function useKeyboardShortcuts({
     drawingPoly.length,
     duplicateShape,
     finishPolygon,
+    goLastLabeled,
     goNext,
     goPrev,
     historyOpen,

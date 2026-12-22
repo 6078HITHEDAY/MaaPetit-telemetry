@@ -10,6 +10,13 @@ export type ToolMode = 'draw' | 'edit';
 
 export type ImgLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
+export type ListScope = 'all' | 'available' | 'mine';
+
+export interface RecentLabeledEntry {
+  id: number;
+  name: string;
+}
+
 export type LeasePhase = 'idle' | 'claiming' | 'leased' | 'verifying' | 'lockedByOther' | 'released';
 
 export interface LabelPickerState {
@@ -51,6 +58,7 @@ export interface SaveSnapshot {
   needsRevalidation: boolean;
   datasetId: string;
   status: string;
+  approvedEditable: boolean;
 }
 
 export interface InFlightSave {

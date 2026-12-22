@@ -1,6 +1,20 @@
+import type { DatasetItem } from '../../../../api/types';
 import type { LeasePhase } from '../types';
 import { isStatusBlocked } from './leaseMachine';
 export { getItemLeaseState, getTabSessionId } from '../../labelHelpers';
+
+/** Whether the current user is permitted to unlock and re-edit an already-approved item. */
+export function canEditApprovedItem(
+  item: DatasetItem | undefined,
+  meLogin: string,
+  canReview: boolean,
+): boolean {
+  if (!item || item.status !== 'approved') return false;
+  if (canReview) return true;
+  const author = (item.annotation_author || '').trim().toLowerCase();
+  const login = (meLogin || '').trim().toLowerCase();
+  return Boolean(author && login && author === login);
+}
 
 /**
  * Whether draft writes must be blocked for the active item. Includes `leaseInvalid` (404 deleted
@@ -39,16 +53,18 @@ export function getAnnotationReadOnlyInfo({
   lockedByOther,
   retainedReadOnly,
   leaseState,
+  approvedEditable = false,
 }: {
   status: string | undefined;
   lockedByOther: boolean;
   retainedReadOnly: boolean;
   leaseState: LeasePhase;
+  approvedEditable?: boolean;
 }): AnnotationReadOnlyInfo {
-  const statusBlocked = isStatusBlocked(status);
+  const statusBlocked = isStatusBlocked(status) && !(status === 'approved' && approvedEditable);
   const reasons: AnnotationReadOnlyReason[] = [];
   if (lockedByOther) reasons.push('lockedByOther');
-  if (status === 'approved') reasons.push('status');
+  if (status === 'approved' && !approvedEditable) reasons.push('status');
   if (retainedReadOnly) reasons.push('retained');
   if (leaseState === 'claiming' || leaseState === 'verifying') reasons.push('claiming');
   if (leaseState === 'idle') reasons.push('idle');

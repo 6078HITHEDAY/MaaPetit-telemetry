@@ -8,12 +8,15 @@ import type { AnnotationMutations } from '../draft/useAnnotationMutations';
 import type { DraftRuntime } from '../draft/useDraftRuntime';
 import type { WorkbenchLease } from '../session/useWorkbenchLease';
 import type { WorkbenchState } from '../session/useWorkbenchState';
+import type { ListScope } from '../types';
 import { PAGE_SIZE } from '../workbenchUtils';
 import { guardDirtyDraft } from './dirtyGuard';
 
 function useItemPageLocator({
   datasetId,
   statusFilter,
+  listScope,
+  clientSessionId,
   pageOffset,
   pendingLocateId,
   hasItemsPage,
@@ -24,10 +27,13 @@ function useItemPageLocator({
   setPendingLocateId,
   setSelectedId,
   setStatusFilter,
+  setListScope,
   notify,
 }: {
   datasetId: string;
   statusFilter: string;
+  listScope: ListScope;
+  clientSessionId: string;
   pageOffset: number;
   pendingLocateId: number | null;
   hasItemsPage: boolean;
@@ -38,6 +44,7 @@ function useItemPageLocator({
   setPendingLocateId: (id: number | null) => void;
   setSelectedId: (id: number | null) => void;
   setStatusFilter: (status: string) => void;
+  setListScope: (scope: ListScope) => void;
   notify: (msg: string) => void;
 }) {
   useEffect(() => {
@@ -50,21 +57,38 @@ function useItemPageLocator({
     let cancelled = false;
     void (async () => {
       const locateRes = await api
-        .datasetItems({ datasetId, status: statusFilter, offset: 0, limit: 1, locateItemId: pendingLocateId })
+        .datasetItems({
+          datasetId,
+          status: statusFilter,
+          availableOnly: listScope === 'available',
+          mine: listScope === 'mine',
+          sort: listScope === 'mine' ? 'recent' : 'id',
+          clientSessionId: listScope === 'available' ? clientSessionId : '',
+          offset: 0,
+          limit: 1,
+          locateItemId: pendingLocateId,
+        })
         .catch(() => null);
       if (cancelled) return;
 
       let targetOffset = -1;
       if (locateRes?.locate?.found && typeof locateRes.locate.offset === 'number') {
         targetOffset = Math.floor(locateRes.locate.offset / PAGE_SIZE) * PAGE_SIZE;
-      } else {
+      } else if (listScope !== 'mine') {
         let lo = 0;
         let hi = Math.max(0, totalMatchedRef.current - 1);
         let found = -1;
         while (lo <= hi && !cancelled) {
           const mid = Math.floor((lo + hi) / 2);
           const res = await api
-            .datasetItems({ datasetId, status: statusFilter, offset: mid, limit: 1 })
+            .datasetItems({
+              datasetId,
+              status: statusFilter,
+              availableOnly: listScope === 'available',
+              clientSessionId: listScope === 'available' ? clientSessionId : '',
+              offset: mid,
+              limit: 1,
+            })
             .catch(() => null);
           if (cancelled) return;
           if (!res || res.items.length === 0) break;
@@ -92,20 +116,27 @@ function useItemPageLocator({
         setStatusFilter('');
         return;
       }
+      if (listScope !== 'all') {
+        setListScope('all');
+        return;
+      }
       setPendingLocateId(null);
-      notify('已锁定的样本不在当前列表中，请刷新后重试');
+      notify('目标样本不在当前列表中，请刷新后重试');
     })();
     return () => {
       cancelled = true;
     };
   }, [
+    clientSessionId,
     datasetId,
     hasItemsPage,
     itemsLength,
+    listScope,
     notify,
     pageIdsRef,
     pageOffset,
     pendingLocateId,
+    setListScope,
     setPageOffset,
     setPendingLocateId,
     setSelectedId,
@@ -167,6 +198,8 @@ export function useWorkbenchNavigation({
   const {
     statusFilter,
     setStatusFilter,
+    listScope,
+    setListScope,
     pageOffset,
     setPageOffset,
     selectedId,
@@ -175,6 +208,8 @@ export function useWorkbenchNavigation({
     setPendingLocateId,
     setPendingSwitchId,
     setPendingDiscardAction,
+    recentDone,
+    pushRecentDone,
   } = state;
   const { editSeqRef } = runtime;
   const { adoptLease, clearRetainedSnapshot, releaseCurrentIfClean, releaseLeaseForSwitch } = session;
@@ -192,6 +227,8 @@ export function useWorkbenchNavigation({
   useItemPageLocator({
     datasetId,
     statusFilter,
+    listScope,
+    clientSessionId,
     pageOffset,
     pendingLocateId,
     hasItemsPage,
@@ -202,6 +239,7 @@ export function useWorkbenchNavigation({
     setPendingLocateId,
     setSelectedId,
     setStatusFilter,
+    setListScope,
     notify,
   });
 
@@ -345,6 +383,115 @@ export function useWorkbenchNavigation({
     ],
   );
 
+  const handleListScopeChange = useCallback(
+    async (next: ListScope) => {
+      cancelActiveDrag();
+      if (next === listScope) return;
+      const mySeq = ++navSeqRef.current;
+      const applyScope = async () => {
+        clearRetainedSnapshot(activeItem?.id);
+        if (activeItem) await releaseCurrentIfClean(activeItem.id);
+        pendingPageSelectRef.current = 'first';
+        setPendingLocateId(null);
+        setSelectedId(null);
+        setListScope(next);
+        setPageOffset(0);
+      };
+      const outcome = await guardDirtyDraft({
+        isDirty,
+        activeItem,
+        saveBlocked,
+        autoSave,
+        saveDraftNow,
+        notify,
+        unsavedMessage: '当前有未保存修改，请先保存后再切换视图',
+        requestDiscardConfirm: () => {
+          setPendingSwitchId(null);
+          setPendingDiscardAction(() => applyScope);
+        },
+        isSeqCurrent: () => navSeqRef.current === mySeq,
+      });
+      if (outcome !== 'proceed') return;
+      await applyScope();
+    },
+    [
+      activeItem,
+      autoSave,
+      cancelActiveDrag,
+      clearRetainedSnapshot,
+      isDirty,
+      listScope,
+      notify,
+      releaseCurrentIfClean,
+      saveBlocked,
+      saveDraftNow,
+      setListScope,
+      setPageOffset,
+      setPendingDiscardAction,
+      setPendingLocateId,
+      setPendingSwitchId,
+      setSelectedId,
+    ],
+  );
+
+  const goLastLabeled = useCallback(async () => {
+    cancelActiveDrag();
+    if (recentDone.length === 0) {
+      notify('暂无本次刚标完的样本记录，可切换右侧「我标过的」查看');
+      return;
+    }
+    const curPos = activeItem ? recentDone.findIndex((entry) => entry.id === activeItem.id) : -1;
+    let target = curPos < 0 ? recentDone[recentDone.length - 1] : curPos > 0 ? recentDone[curPos - 1] : null;
+    if (!target) {
+      notify('已回到最早一条刚标完的记录');
+      return;
+    }
+    const mySeq = ++navSeqRef.current;
+    const jump = async () => {
+      clearRetainedSnapshot(activeItem?.id);
+      if (activeItem) releaseLeaseForSwitch(target.id, activeItem.id);
+      if (pageIdsRef.current.has(target.id)) {
+        setPendingLocateId(null);
+        setSelectedId(target.id);
+      } else {
+        setSelectedId(target.id);
+        setPendingLocateId(target.id);
+      }
+      notify(`已回到刚标过的样本 ${target.name}`);
+    };
+    const outcome = await guardDirtyDraft({
+      isDirty,
+      activeItem,
+      saveBlocked,
+      autoSave,
+      saveDraftNow,
+      notify,
+      unsavedMessage: '当前有未保存修改，请先保存或放弃后再回看',
+      requestDiscardConfirm: () => {
+        setPendingSwitchId(null);
+        setPendingDiscardAction(() => jump);
+      },
+      isSeqCurrent: () => navSeqRef.current === mySeq,
+    });
+    if (outcome !== 'proceed') return;
+    await jump();
+  }, [
+    activeItem,
+    autoSave,
+    cancelActiveDrag,
+    clearRetainedSnapshot,
+    isDirty,
+    notify,
+    recentDone,
+    releaseLeaseForSwitch,
+    saveBlocked,
+    saveDraftNow,
+    setPendingDiscardAction,
+    setPendingLocateId,
+    setPendingSwitchId,
+    setSelectedId,
+  ]);
+
   const changePage = useCallback(
     async (nextOffset: number, select: 'first' | 'last' = 'first') => {
       cancelActiveDrag();
@@ -476,18 +623,20 @@ export function useWorkbenchNavigation({
 
   const advanceAfterComplete = useCallback(
     async (completedId: number) => {
-      const nextRes = await api
-        .claimNextItem({
-          datasetId,
-          clientSessionId,
-          excludeItemId: completedId,
-          afterId: completedId,
-          status: statusFilter || undefined,
-        })
-        .catch(() => null);
-      if (nextRes && !nextRes.empty && nextRes.item) {
-        activateClaimedTarget(nextRes.item, completedId);
-        return;
+      if (listScope !== 'mine' && statusFilter !== 'approved') {
+        const nextRes = await api
+          .claimNextItem({
+            datasetId,
+            clientSessionId,
+            excludeItemId: completedId,
+            afterId: completedId,
+            status: statusFilter || undefined,
+          })
+          .catch(() => null);
+        if (nextRes && !nextRes.empty && nextRes.item) {
+          activateClaimedTarget(nextRes.item, completedId);
+          return;
+        }
       }
       clearRetainedSnapshot(completedId);
       if (currentIdx >= 0 && currentIdx < items.length - 1) {
@@ -508,6 +657,7 @@ export function useWorkbenchNavigation({
       datasetId,
       hasNextPage,
       items,
+      listScope,
       pageOffset,
       setPageOffset,
       setPendingLocateId,
@@ -519,7 +669,8 @@ export function useWorkbenchNavigation({
   const verifyAndNext = useCallback(async () => {
     cancelActiveDrag();
     if (!activeItem || !canvasReady || submitMut.isPending || reviewMut.isPending) return;
-    if (activeItem.status === 'approved') return;
+    const reEditingApproved = activeItem.status === 'approved' && session.approvedEditUnlocked;
+    if (activeItem.status === 'approved' && !reEditingApproved) return;
 
     const isCleanInReview = activeItem.status === 'in_review' && !isDirty;
     if (isCleanInReview && canReview) {
@@ -547,7 +698,7 @@ export function useWorkbenchNavigation({
             seq: editSeqRef.current,
           });
         }
-        notify('已通过审核');
+        notify(reEditingApproved ? '已保存修改并维持通过（Shift+A 可回改）' : '已通过审核（Shift+A 可回改）');
       } else {
         await submitMut.mutateAsync({
           itemId: activeItem.id,
@@ -557,8 +708,9 @@ export function useWorkbenchNavigation({
           preserveRetained: true,
           seq: editSeqRef.current,
         });
-        notify('已提交复核');
+        notify(reEditingApproved ? '已修改并重新提交复核（Shift+A 可回改）' : '已提交复核（Shift+A 可回改）');
       }
+      pushRecentDone({ id: activeItem.id, name: activeItem.name });
       await advanceAfterComplete(activeItem.id);
     } catch (err) {
       if (!handleSubmitError(err, canReview ? 'approve' : 'review', activeItem.id)) {
@@ -576,8 +728,10 @@ export function useWorkbenchNavigation({
     handleSubmitError,
     isDirty,
     notify,
+    pushRecentDone,
     readOnly,
     reviewMut,
+    session.approvedEditUnlocked,
     submitMut,
   ]);
 
@@ -586,10 +740,12 @@ export function useWorkbenchNavigation({
     releaseCurrentIfClean,
     switchToItem,
     handleStatusFilterChange,
+    handleListScopeChange,
     changePage,
     claimNextAndSelect,
     goPrev,
     goNext,
+    goLastLabeled,
     verifyAndNext,
     advanceAfterComplete,
     hasPrevPage,

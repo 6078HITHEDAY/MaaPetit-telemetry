@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type {
   ConflictModalState,
   HoverEdge,
@@ -7,17 +7,63 @@ import type {
   ImgLoadState,
   LabelPickerState,
   LabelState,
+  ListScope,
+  RecentLabeledEntry,
   ToolMode,
 } from '../types';
 
-export function useWorkbenchState(initialItemId: number | null) {
+const RECENT_DONE_LIMIT = 50;
+
+function recentStorageKey(datasetId: string, meLogin: string): string {
+  return `mp:recent-labeled:${datasetId}:${meLogin.toLowerCase()}`;
+}
+
+function loadRecentDone(datasetId: string, meLogin: string): RecentLabeledEntry[] {
+  if (!datasetId || !meLogin) return [];
+  try {
+    const raw = window.sessionStorage.getItem(recentStorageKey(datasetId, meLogin));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is RecentLabeledEntry => Boolean(x && typeof x.id === 'number' && typeof x.name === 'string'))
+      .slice(-RECENT_DONE_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+export function useWorkbenchState(initialItemId: number | null, datasetId = '', meLogin = '') {
   // Filters & active item
   const [statusFilter, setStatusFilter] = useState('');
+  const [listScope, setListScope] = useState<ListScope>('all');
   const [pageOffset, setPageOffset] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(initialItemId);
   const [pendingLocateId, setPendingLocateId] = useState<number | null>(initialItemId);
   const [pendingSwitchId, setPendingSwitchId] = useState<number | null>(null);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void | Promise<void>) | null>(null);
+  const [recentDone, setRecentDone] = useState<RecentLabeledEntry[]>(() => loadRecentDone(datasetId, meLogin));
+
+  useEffect(() => {
+    setRecentDone(loadRecentDone(datasetId, meLogin));
+  }, [datasetId, meLogin]);
+
+  const pushRecentDone = useCallback(
+    (entry: RecentLabeledEntry) => {
+      setRecentDone((prev) => {
+        const next = [...prev.filter((x) => x.id !== entry.id), entry].slice(-RECENT_DONE_LIMIT);
+        if (datasetId && meLogin) {
+          try {
+            window.sessionStorage.setItem(recentStorageKey(datasetId, meLogin), JSON.stringify(next));
+          } catch {
+            // ignore quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [datasetId, meLogin],
+  );
 
   // LabelImg mode & preferences (preserving local brightLevel 0|1|2 dark-scene preview)
   const [tool, setTool] = useState<ToolMode>('draw');
@@ -75,6 +121,8 @@ export function useWorkbenchState(initialItemId: number | null) {
   return {
     statusFilter,
     setStatusFilter,
+    listScope,
+    setListScope,
     pageOffset,
     setPageOffset,
     selectedId,
@@ -85,6 +133,8 @@ export function useWorkbenchState(initialItemId: number | null) {
     setPendingSwitchId,
     pendingDiscardAction,
     setPendingDiscardAction,
+    recentDone,
+    pushRecentDone,
     tool,
     setTool,
     useDefaultLabel,

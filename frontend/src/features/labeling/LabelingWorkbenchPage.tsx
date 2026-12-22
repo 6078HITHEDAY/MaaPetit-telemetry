@@ -18,7 +18,7 @@ import { useDraftRuntime, useDraftRuntimeSync } from './workbench/draft/useDraft
 import { useDraftSync } from './workbench/draft/useDraftSync';
 import { useWorkbenchHeaderActions } from './workbench/navigation/useWorkbenchHeaderActions';
 import { useWorkbenchNavigation } from './workbench/navigation/useWorkbenchNavigation';
-import { getReviewReadiness, isDraftSaveBlocked } from './workbench/session/leaseUtils';
+import { canEditApprovedItem, getReviewReadiness, isDraftSaveBlocked } from './workbench/session/leaseUtils';
 import { useWorkbenchLease } from './workbench/session/useWorkbenchLease';
 import { useWorkbenchState, type WorkbenchState } from './workbench/session/useWorkbenchState';
 import { useKeyboardShortcuts } from './workbench/shortcuts/useKeyboardShortcuts';
@@ -76,7 +76,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
   const initialItemId = Number.isFinite(rawItem) && rawItem > 0 ? rawItem : null;
   const clientSessionId = useMemo(() => getTabSessionId(), []);
 
-  const state = useWorkbenchState(initialItemId);
+  const state = useWorkbenchState(initialItemId, datasetId, me.login);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
@@ -100,11 +100,17 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
   } = useWorkbenchDataset({
     datasetId,
     statusFilter: state.statusFilter,
+    listScope: state.listScope,
+    clientSessionId,
     pageOffset: state.pageOffset,
     setPageOffset: state.setPageOffset,
     selectedId: state.selectedId,
     qc,
   });
+
+  const handleAutoClaimed = useCallback(() => {
+    qc.invalidateQueries({ queryKey: ['dataset-items', datasetId] });
+  }, [datasetId, qc]);
 
   const session = useWorkbenchLease({
     datasetId,
@@ -113,6 +119,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
     selectedId: state.selectedId,
     setSelectedId: state.setSelectedId,
     pendingLocateId: state.pendingLocateId,
+    setPendingLocateId: state.setPendingLocateId,
     pageActiveItem,
     items,
     hasItemsPage,
@@ -120,17 +127,20 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
     notify,
     patchPageItem: patchItemInCache,
     onServerVersion: runtime.syncServerVersion,
+    onAutoClaimed: handleAutoClaimed,
   });
 
   const activeItem = session.activeItem;
   const canvasReady = state.imgLoadState === 'ready';
   const canReview = Boolean(me.permissions.annotation_review);
+  const canEditApproved = canEditApprovedItem(activeItem, me.login, canReview);
+  const approvedEditUnlocked = session.approvedEditUnlocked;
   const canManageClasses = Boolean(me.permissions.dataset_manage);
   const readOnly = session.annotationReadOnly;
   const editBlocked = readOnly || (activeItem !== undefined && !canvasReady);
   const saveBlocked = isDraftSaveBlocked({
     lockedByOther: session.lockedByOther,
-    statusViewOnly: activeItem?.status === 'approved',
+    statusViewOnly: activeItem?.status === 'approved' && !approvedEditUnlocked,
     leaseInvalid: session.leaseInvalid,
     needsRevalidation: session.needsRevalidation,
   });
@@ -146,7 +156,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
   });
   const verifyBlocked =
     !activeItem ||
-    activeItem.status === 'approved' ||
+    (activeItem.status === 'approved' && !approvedEditUnlocked) ||
     (activeItem.status === 'in_review' && !state.isDirty && canReview
       ? !reviewReadiness.canReviewItem
       : editBlocked);
@@ -164,6 +174,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
     needsRevalidation: session.needsRevalidation,
     datasetId,
     status: activeItem?.status || '',
+    approvedEditable: approvedEditUnlocked,
   });
 
   useDraftSync({ state, runtime, activeItem, isDirty: state.isDirty });
@@ -273,6 +284,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
     autoSave: state.autoSave,
     readOnly,
     saveBlocked,
+    canEditApproved,
     canReviewItem: reviewReadiness.canReviewItem,
     navigate,
     qc,
@@ -353,6 +365,8 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
     leaseInvalid: session.leaseInvalid,
     canReview,
     canReviewItem: reviewReadiness.canReviewItem,
+    canEditApproved,
+    approvedEditUnlocked,
     isSeg,
     tool: state.tool,
   });
@@ -365,6 +379,9 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
       isSeg={isSeg}
       canReview={canReview}
       canReviewItem={reviewReadiness.canReviewItem}
+      canEditApproved={canEditApproved}
+      approvedEditUnlocked={approvedEditUnlocked}
+      hasRecentDone={state.recentDone.length > 0}
       canManageClasses={canManageClasses}
       items={items}
       activeItem={activeItem}
@@ -373,6 +390,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
       currentIdx={currentIdx}
       totalMatched={totalMatched}
       statusFilter={state.statusFilter}
+      listScope={state.listScope}
       clientSessionId={clientSessionId}
       hasPrevPage={navigation.hasPrevPage}
       hasNextPage={navigation.hasNextPage}
@@ -432,6 +450,8 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
       clsLabelOf={clsLabelOf}
       onNavigateBack={() => void headerActions.leaveTo('/datasets')}
       onNavigateOrganize={() => void headerActions.leaveTo(`/datasets/${encodeURIComponent(datasetId)}/organize`)}
+      onStartEditApproved={() => void headerActions.startEditApproved()}
+      onGoLastLabeled={() => void navigation.goLastLabeled()}
       onTakeoverSameTab={() => void headerActions.takeoverSameTab()}
       onClaimNext={() => void navigation.claimNextAndSelect()}
       onForceTakeover={() => void headerActions.forceTakeover()}
@@ -530,6 +550,7 @@ export function LabelingWorkbenchPage({ me }: { me: MeResponse }) {
       onDuplicateShape={editing.duplicateShape}
       onDeleteShape={editing.deleteShape}
       onStatusFilterChange={(next) => void navigation.handleStatusFilterChange(next)}
+      onListScopeChange={(next) => void navigation.handleListScopeChange(next)}
       onSelectItem={(id) => void navigation.switchToItem(id)}
       onChangePage={(offset, select) => void navigation.changePage(offset, select)}
       onPickerInputChange={state.setPickerInput}

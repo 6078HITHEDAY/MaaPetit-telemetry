@@ -4,6 +4,7 @@ import { RailButton } from './RailButton';
 export function WorkbenchToolbar({
   isSeg,
   canReview,
+  approvedEditUnlocked,
   hasPrevPage,
   hasNextPage,
   currentIdx,
@@ -37,6 +38,7 @@ export function WorkbenchToolbar({
 }: {
   isSeg: boolean;
   canReview: boolean;
+  approvedEditUnlocked: boolean;
   hasPrevPage: boolean;
   hasNextPage: boolean;
   currentIdx: number;
@@ -120,7 +122,15 @@ export function WorkbenchToolbar({
       />
       <RailButton
         icon="check"
-        label={canReview ? '通过' : '提交复核'}
+        label={
+          approvedEditUnlocked
+            ? canReview
+              ? '保存通过'
+              : '重提复核'
+            : canReview
+              ? '通过'
+              : '提交复核'
+        }
         shortcut="Space"
         accent
         disabled={!hasActiveItem || verifyBlocked || submitPending || reviewPending}

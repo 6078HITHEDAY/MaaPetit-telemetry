@@ -99,8 +99,9 @@ export function usePollLockSyncEffect({
 
     applyEvent({ type: 'clearLock', itemId });
     const m = machineRef.current;
+    const approvedLocked = activeStatus === 'approved' && m.approvedEditItemId !== itemId;
     const autoClaimAllowed =
-      activeStatus !== 'approved' && !m.leaseInvalid && !m.intentionallyReleased.has(itemId);
+      !approvedLocked && !m.leaseInvalid && !m.intentionallyReleased.has(itemId);
     const revalidationPending = m.needsRevalidation || revalidationAttemptRef.current !== 0;
     const phase = m.buffer.leaseState;
     if (
@@ -127,15 +128,17 @@ export function usePollLockSyncEffect({
             return;
           }
           const resItem = outcome.item;
+          const approvedLockedAfter =
+            resItem?.status === 'approved' && machineRef.current.approvedEditItemId !== itemId;
           if (
             cancelled ||
             !isSameScope(itemId, clientSessionId) ||
             machineRef.current.intentionallyReleased.has(itemId) ||
-            resItem?.status === 'approved' ||
+            approvedLockedAfter ||
             machineRef.current.lockState !== null ||
             machineRef.current.leaseInvalid
           ) {
-            if (resItem?.status === 'approved' && isSameScope(itemId, clientSessionId)) patchItem(resItem);
+            if (approvedLockedAfter && resItem && isSameScope(itemId, clientSessionId)) patchItem(resItem);
             if (!isAlreadyLeased(itemId)) releaseRemote(itemId, clientSessionId);
             return;
           }
@@ -300,7 +303,10 @@ export function useRevalidationEffect({
         }
         const resItem = outcome.item;
         const stillCurrent = isSameScope(itemId, sid);
-        const nowApproved = resItem?.status === 'approved' || scopeRef.current.activeStatus === 'approved';
+        const approvedUnlocked = machineRef.current.approvedEditItemId === itemId;
+        const nowApproved =
+          !approvedUnlocked &&
+          (resItem?.status === 'approved' || scopeRef.current.activeStatus === 'approved');
         if (!stillCurrent || machineRef.current.intentionallyReleased.has(itemId) || nowApproved) {
           if (resItem && stillCurrent) patchItem(resItem);
           if (!isAlreadyLeased(itemId)) releaseRemote(itemId, sid);

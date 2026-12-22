@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.concurrency import raster_slot
 from app.core.config import Settings
+from app.core.rbac import permissions_for_tier
 from app.core.security import safe_resolve_under
 from app.db.base import utcnow
 from app.db.models import Annotation, Dataset, DatasetItem
@@ -73,6 +74,30 @@ async def _annotation_protected_response(
     return 409, {
         "ok": False,
         "error": "human_annotation_protected",
+        "item": await _serialize_item(db, item),
+    }
+
+
+async def _approved_edit_forbidden_response(
+    db: AsyncSession,
+    item: DatasetItem,
+    *,
+    actor: str,
+    can_review: bool,
+) -> tuple[int, dict[str, Any]] | None:
+    """Enforce that non-reviewers may only edit approved items they authored."""
+    if item.status != "approved" or can_review:
+        return None
+    current_ann = (
+        await db.get(Annotation, item.current_annotation_id)
+        if item.current_annotation_id
+        else None
+    )
+    if current_ann is not None and normalize_actor(current_ann.author) == normalize_actor(actor):
+        return None
+    return 403, {
+        "ok": False,
+        "error": "approved_annotation_locked",
         "item": await _serialize_item(db, item),
     }
 
@@ -285,7 +310,13 @@ async def submit_annotation(
     session_id: str = "",
     keep_lock: bool = False,
     force_overwrite: bool = False,
+    can_review: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    effective_can_review = (
+        bool(permissions_for_tier(actor_tier).get("annotation_review"))
+        if can_review is None
+        else bool(can_review)
+    )
     # ---- unlocked preparation: cheap guards, validation and expensive raster ----
     item = await _peek_item_row(db, item_id)
     if item is None:
@@ -306,6 +337,13 @@ async def submit_annotation(
         and not force_overwrite
     ):
         return await _annotation_protected_response(db, item)
+
+    if source not in MACHINE_ANNOTATION_SOURCES:
+        approved_blocked = await _approved_edit_forbidden_response(
+            db, item, actor=actor, can_review=effective_can_review
+        )
+        if approved_blocked is not None:
+            return approved_blocked
 
     blocked = await lock_conflict_response(
         db,
@@ -397,6 +435,13 @@ async def submit_annotation(
             and not force_overwrite
         ):
             return await _annotation_protected_response(db, item)
+
+        if source not in MACHINE_ANNOTATION_SOURCES:
+            approved_blocked = await _approved_edit_forbidden_response(
+                db, item, actor=actor, can_review=effective_can_review
+            )
+            if approved_blocked is not None:
+                return approved_blocked
 
         blocked = await lock_conflict_response(
             db,
@@ -650,7 +695,13 @@ async def rollback_annotation(
     actor: str,
     actor_tier: str,
     session_id: str = "",
+    can_review: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    effective_can_review = (
+        bool(permissions_for_tier(actor_tier).get("annotation_review"))
+        if can_review is None
+        else bool(can_review)
+    )
     if not is_valid_int32_id(target_version):
         return 404, {"ok": False, "error": "annotation_version_not_found"}
 
@@ -661,6 +712,12 @@ async def rollback_annotation(
     ds = await _load_dataset_row(db, item.dataset_id)
     if ds is None:
         return 404, {"ok": False, "error": "dataset_not_found"}
+
+    approved_blocked = await _approved_edit_forbidden_response(
+        db, item, actor=actor, can_review=effective_can_review
+    )
+    if approved_blocked is not None:
+        return approved_blocked
 
     now = utcnow()
     blocked = await lock_conflict_response(
@@ -737,6 +794,12 @@ async def rollback_annotation(
             return 404, {"ok": False, "error": "dataset_not_found"}
 
         now = utcnow()
+        approved_blocked = await _approved_edit_forbidden_response(
+            db, item, actor=actor, can_review=effective_can_review
+        )
+        if approved_blocked is not None:
+            return approved_blocked
+
         blocked = await lock_conflict_response(
             db,
             item,

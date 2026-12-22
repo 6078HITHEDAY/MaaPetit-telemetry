@@ -329,6 +329,7 @@ export interface DatasetItem {
   annotation_version: number;
   annotation_source: string;
   annotation_author: string;
+  annotation_updated_at?: number;
   review_note: string;
   reviewed_by: string;
 }

@@ -5,12 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.base import utcnow
-from app.db.models import Dataset, DatasetItem
+from app.db.models import Annotation, Dataset, DatasetItem
 from app.services.auth_service import record_audit
 from app.services.dataset_common import (
     INT32_MAX,
@@ -140,6 +140,7 @@ async def claim_dataset_item(
     force: bool = False,
     allow_own_takeover: bool = False,
     reject_protected_statuses: bool = False,
+    actor_can_review: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
     item = await _lock_item_row(db, item_id)
     if item is None:
@@ -155,6 +156,23 @@ async def claim_dataset_item(
         }
         await db.rollback()
         return 409, payload
+
+    # Non-reviewers (L1/L2) may only re-open/claim approved items that they
+    # authored themselves; reviewers (L3+/Owner) may re-edit any approved item.
+    if actor_can_review is False and item.status == "approved":
+        current_ann = (
+            await db.get(Annotation, item.current_annotation_id)
+            if item.current_annotation_id
+            else None
+        )
+        if current_ann is None or normalize_actor(current_ann.author) != normalize_actor(actor):
+            payload = {
+                "ok": False,
+                "error": "approved_annotation_locked",
+                "item": await _serialize_item(db, item),
+            }
+            await db.rollback()
+            return 403, payload
 
     now = utcnow()
     clean_sid = normalize_session_id(session_id)
@@ -175,6 +193,29 @@ async def claim_dataset_item(
     item.lock_expires_at = now + timedelta(seconds=settings.annotation_lock_ttl_seconds)
     await db.commit()
     return 200, {"ok": True, "item": await _serialize_item(db, item)}
+
+
+def _largest_circular_gap_offset(ranks: list[int], total: int) -> int:
+    """Pick the midpoint of the largest forward circular arc among active lock ranks.
+
+    All annotators advance in ascending id order, so placing a newly joining
+    annotator at the midpoint of the widest gap between active locks maximizes
+    collision-free runway for every active user.
+    """
+    if total <= 1 or not ranks:
+        return 0
+    ordered = sorted(max(0, min(total, int(r))) for r in ranks)
+    best_len = -1
+    best_offset = 0
+    n = len(ordered)
+    for i in range(n):
+        start = ordered[i]
+        end = ordered[i + 1] if i + 1 < n else ordered[0] + total
+        gap = end - start
+        if gap > best_len:
+            best_len = gap
+            best_offset = (start + gap // 2) % total
+    return best_offset
 
 
 async def claim_next_dataset_item(
@@ -236,22 +277,76 @@ async def claim_next_dataset_item(
     bind = db.get_bind()
     is_pg = bind is not None and bind.dialect.name == "postgresql"
 
-    def _build_stmt(*extra_conds: Any) -> Any:
+    def _build_stmt(*extra_conds: Any, row_offset: int = 0) -> Any:
         stmt = (
             select(DatasetItem)
             .where(*base_conds, *extra_conds)
             .order_by(prio.asc(), DatasetItem.id.asc())
+            .offset(max(0, int(row_offset)))
             .limit(1)
         )
         if is_pg:
             stmt = stmt.with_for_update(skip_locked=True)
         return stmt.execution_options(populate_existing=True)
 
-    async def _fetch(*extra_conds: Any) -> DatasetItem | None:
-        return (await db.execute(_build_stmt(*extra_conds))).scalar_one_or_none()
+    async def _fetch(*extra_conds: Any, row_offset: int = 0) -> DatasetItem | None:
+        return (
+            await db.execute(_build_stmt(*extra_conds, row_offset=row_offset))
+        ).scalar_one_or_none()
 
     if after_id is None:
-        item = await _fetch()
+        # When other sessions already hold active locks in this dataset, place
+        # a fresh entrant at the midpoint of the largest gap in the top-priority
+        # bucket so multiple annotators self-partition instead of racing on
+        # adjacent ids. Single-user workflows stay strictly sequential from 0.
+        item = None
+        other_lock_cond = and_(
+            DatasetItem.dataset_id == ds.id,
+            DatasetItem.lock_owner != "",
+            DatasetItem.lock_expires_at.is_not(None),
+            DatasetItem.lock_expires_at > now,
+            ~own_lock_condition(actor, clean_sid),
+        )
+        other_lock_ids = sorted(
+            int(r[0])
+            for r in (
+                await db.execute(select(DatasetItem.id).where(other_lock_cond))
+            ).all()
+        )
+        if other_lock_ids:
+            top_prio = (
+                await db.execute(
+                    select(prio).where(*base_conds).order_by(prio.asc()).limit(1)
+                )
+            ).scalar_one_or_none()
+            if top_prio is not None:
+                bucket_conds = [*base_conds, prio == top_prio]
+                total_in_bucket = int(
+                    (
+                        await db.execute(
+                            select(func.count(DatasetItem.id)).where(*bucket_conds)
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+                if total_in_bucket >= 4:
+                    rank_exprs = [
+                        func.sum(case((DatasetItem.id < lid, 1), else_=0))
+                        for lid in other_lock_ids[:32]
+                    ]
+                    rank_row = (
+                        await db.execute(select(*rank_exprs).where(*bucket_conds))
+                    ).one()
+                    ranks = [int(v or 0) for v in rank_row]
+                    spread_offset = _largest_circular_gap_offset(
+                        ranks, total_in_bucket
+                    )
+                    if spread_offset > 0:
+                        item = await _fetch(
+                            prio == top_prio, row_offset=spread_offset
+                        )
+        if item is None:
+            item = await _fetch()
     else:
         after_int = int(after_id)
         if explicit_status:

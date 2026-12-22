@@ -4,14 +4,16 @@ import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../../../../api/client';
 import type { DatasetItemsResponse } from '../../../../api/client';
 import type { DatasetClassSpec, DatasetItem } from '../../../../api/types';
+import type { ListScope } from '../types';
 import { PAGE_SIZE } from '../workbenchUtils';
 
 export function workbenchItemsQueryKey(
   datasetId: string,
   statusFilter: string,
+  listScope: ListScope,
   pageOffset: number,
 ) {
-  return ['dataset-items', datasetId, statusFilter, pageOffset] as const;
+  return ['dataset-items', datasetId, statusFilter, listScope, pageOffset] as const;
 }
 
 /**
@@ -22,6 +24,8 @@ export function workbenchItemsQueryKey(
 export function useWorkbenchDataset({
   datasetId,
   statusFilter,
+  listScope,
+  clientSessionId,
   pageOffset,
   setPageOffset,
   selectedId,
@@ -29,14 +33,16 @@ export function useWorkbenchDataset({
 }: {
   datasetId: string;
   statusFilter: string;
+  listScope: ListScope;
+  clientSessionId: string;
   pageOffset: number;
   setPageOffset: (offset: number) => void;
   selectedId: number | null;
   qc: QueryClient;
 }) {
   const queryKey = useMemo(
-    () => workbenchItemsQueryKey(datasetId, statusFilter, pageOffset),
-    [datasetId, statusFilter, pageOffset],
+    () => workbenchItemsQueryKey(datasetId, statusFilter, listScope, pageOffset),
+    [datasetId, statusFilter, listScope, pageOffset],
   );
 
   const itemsQ = useQuery({
@@ -45,6 +51,10 @@ export function useWorkbenchDataset({
       api.datasetItems({
         datasetId,
         status: statusFilter,
+        availableOnly: listScope === 'available',
+        mine: listScope === 'mine',
+        sort: listScope === 'mine' ? 'recent' : 'id',
+        clientSessionId: listScope === 'available' ? clientSessionId : '',
         offset: pageOffset,
         limit: PAGE_SIZE,
         signal,

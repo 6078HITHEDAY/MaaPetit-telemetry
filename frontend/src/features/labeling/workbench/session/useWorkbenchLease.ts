@@ -43,6 +43,7 @@ export interface UseWorkbenchLeaseOptions {
   selectedId: number | null;
   setSelectedId: (updater: number | null | ((prev: number | null) => number | null)) => void;
   pendingLocateId: number | null;
+  setPendingLocateId: (id: number | null) => void;
   pageActiveItem: DatasetItem | undefined;
   items: DatasetItem[];
   hasItemsPage: boolean;
@@ -50,6 +51,7 @@ export interface UseWorkbenchLeaseOptions {
   notify: (msg: string) => void;
   patchPageItem: (item: DatasetItem) => void;
   onServerVersion?: (itemId: number, version: number, mode: 'max' | 'set') => void;
+  onAutoClaimed?: (item: DatasetItem) => void;
 }
 
 /**
@@ -63,6 +65,7 @@ export function useWorkbenchLease({
   selectedId,
   setSelectedId,
   pendingLocateId,
+  setPendingLocateId,
   pageActiveItem,
   items,
   hasItemsPage,
@@ -70,6 +73,7 @@ export function useWorkbenchLease({
   notify,
   patchPageItem,
   onServerVersion,
+  onAutoClaimed,
 }: UseWorkbenchLeaseOptions) {
   const retained = useRetainedBuffer({ datasetId, selectedId, pageActiveItem });
   const {
@@ -97,6 +101,7 @@ export function useWorkbenchLease({
   const scopeRef = useRef({
     activeItemId,
     activeItem,
+    selectedId,
     isRetainedActive,
     activeStatus,
     clientSessionId,
@@ -104,6 +109,7 @@ export function useWorkbenchLease({
     pageActiveItem,
     patchPageItem,
     onServerVersion,
+    onAutoClaimed,
     notify,
   });
 
@@ -111,6 +117,7 @@ export function useWorkbenchLease({
     scopeRef.current = {
       activeItemId,
       activeItem,
+      selectedId,
       isRetainedActive,
       activeStatus,
       clientSessionId,
@@ -118,6 +125,7 @@ export function useWorkbenchLease({
       pageActiveItem,
       patchPageItem,
       onServerVersion,
+      onAutoClaimed,
       notify,
     };
   });
@@ -141,6 +149,7 @@ export function useWorkbenchLease({
       prev.buffer.backing !== next.buffer.backing ||
       prev.buffer.leaseState !== next.buffer.leaseState ||
       prev.intentionallyReleased !== next.intentionallyReleased ||
+      prev.approvedEditItemId !== next.approvedEditItemId ||
       prev.lockState !== next.lockState;
     if (ownershipChanged) leaseEpochRef.current += 1;
     machineRef.current = next;
@@ -206,7 +215,9 @@ export function useWorkbenchLease({
       let cancelled = false;
 
       const adoptGrant = (resItem: DatasetItem | undefined, retainedNow: boolean) => {
-        if (resItem && (resItem.status === 'approved' || (retainedNow && isStatusBlocked(resItem.status)))) {
+        const approvedUnlocked = machineRef.current.approvedEditItemId === itemId;
+        const approvedLocked = resItem?.status === 'approved' && !approvedUnlocked;
+        if (resItem && (approvedLocked || (retainedNow && isStatusBlocked(resItem.status) && !approvedUnlocked))) {
           patchItem(resItem);
           releaseRemote(itemId, sid);
           return;
@@ -240,10 +251,15 @@ export function useWorkbenchLease({
         if (cancelled || newerAttempt || attemptStale) {
           if (alreadyLeased || (stillCurrent && newerAttempt)) return;
           const nowRetained = scopeRef.current.isRetainedActive && scopeRef.current.activeItemId === itemId;
+          const approvedUnlocked = current.approvedEditItemId === itemId;
           const nowApproved =
-            (scopeRef.current.activeItemId === itemId && scopeRef.current.activeStatus === 'approved') ||
-            resItem?.status === 'approved';
-          const nowBlockedRetained = nowRetained && isStatusBlocked(resItem?.status ?? scopeRef.current.activeStatus);
+            !approvedUnlocked &&
+            ((scopeRef.current.activeItemId === itemId && scopeRef.current.activeStatus === 'approved') ||
+              resItem?.status === 'approved');
+          const nowBlockedRetained =
+            nowRetained &&
+            !approvedUnlocked &&
+            isStatusBlocked(resItem?.status ?? scopeRef.current.activeStatus);
           if (
             stillCurrent &&
             !supersededByState &&
@@ -284,13 +300,67 @@ export function useWorkbenchLease({
     applyEvent({ type: 'reset' });
   }, [datasetId, applyEvent]);
 
-  // Select first item on initial load
+  // Auto-claim an unclaimed workable item on initial entry (when no `?item=` deep link
+  // is present) so concurrent annotators self-partition instead of colliding on items[0].
+  // Falls back cleanly to items[0] when the dataset has no claimable items left.
   useEffect(() => {
     if (didInitialSelectionRef.current || pendingLocateId !== null || !hasItemsPage) return;
     if (items.length === 0) return;
     didInitialSelectionRef.current = true;
-    if (selectedId === null) setSelectedId(items[0].id);
-  }, [hasItemsPage, items, pendingLocateId, selectedId, setSelectedId]);
+    if (selectedId !== null) return;
+
+    const fallbackId = items[0].id;
+    const sid = clientSessionId;
+    const dsId = datasetId;
+    const pageItemIds = new Set(items.map((it) => it.id));
+    let cancelled = false;
+
+    void api
+      .claimNextItem({ datasetId: dsId, clientSessionId: sid })
+      .then((res) => {
+        const claimed = !res.empty && res.item ? res.item : null;
+        if (cancelled || !mountedRef.current || scopeRef.current.selectedId !== null) {
+          if (claimed) releaseRemote(claimed.id, sid);
+          return;
+        }
+        if (claimed) {
+          const isOffPage = !pageItemIds.has(claimed.id);
+          if (isOffPage) retainVerifiedItem(claimed);
+          applyEvent({ type: 'adoptLease', itemId: claimed.id, retained: isOffPage });
+          patchItem(claimed);
+          scopeRef.current.onServerVersion?.(claimed.id, claimed.annotation_version || 0, 'set');
+          setSelectedId(claimed.id);
+          setPendingLocateId(isOffPage ? claimed.id : null);
+          scopeRef.current.onAutoClaimed?.(claimed);
+          if (claimed.id !== fallbackId) {
+            scopeRef.current.notify(`已自动领取空闲样本 ${claimed.name}`);
+          }
+          return;
+        }
+        setSelectedId(fallbackId);
+      })
+      .catch(() => {
+        if (cancelled || !mountedRef.current || scopeRef.current.selectedId !== null) return;
+        setSelectedId(fallbackId);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    applyEvent,
+    clientSessionId,
+    datasetId,
+    hasItemsPage,
+    items,
+    patchItem,
+    pendingLocateId,
+    releaseRemote,
+    retainVerifiedItem,
+    selectedId,
+    setPendingLocateId,
+    setSelectedId,
+  ]);
 
   // Activation claim / retained verification
   useEffect(() => {
@@ -380,11 +450,20 @@ export function useWorkbenchLease({
   );
 
   const adoptLease = useCallback(
-    (itemId: number, item?: DatasetItem, options?: { version?: 'max' | 'set' | null }) => {
+    (
+      itemId: number,
+      item?: DatasetItem,
+      options?: { version?: 'max' | 'set' | null; allowApprovedEdit?: boolean },
+    ) => {
       const pageMatches = scopeRef.current.pageActiveItem?.id === itemId;
       const isOffPage = item !== undefined && !pageMatches;
       if (isOffPage) retainVerifiedItem(item);
-      applyEvent({ type: 'adoptLease', itemId, retained: isOffPage });
+      applyEvent({
+        type: 'adoptLease',
+        itemId,
+        retained: isOffPage,
+        allowApprovedEdit: options?.allowApprovedEdit,
+      });
       if (item) {
         patchItem(item);
         if (!scopeRef.current.isDirty && options?.version) {
@@ -455,11 +534,15 @@ export function useWorkbenchLease({
   );
   const retainedReadOnly = isRetainedActive && !retainedLeaseVerified;
   const leaseState: LeasePhase = machine.buffer.leaseState;
+  const approvedEditUnlocked = Boolean(
+    activeItem && activeItem.status === 'approved' && machine.approvedEditItemId === activeItem.id,
+  );
   const annotationReadOnlyInfo = getAnnotationReadOnlyInfo({
     status: activeItem?.status,
     lockedByOther,
     retainedReadOnly,
     leaseState,
+    approvedEditable: approvedEditUnlocked,
   });
 
   return {
@@ -475,6 +558,7 @@ export function useWorkbenchLease({
     hasLease: machine.hasLease,
     needsRevalidation: machine.needsRevalidation,
     leaseInvalid: machine.leaseInvalid,
+    approvedEditUnlocked,
     annotationReadOnly: annotationReadOnlyInfo.readOnly,
     statusBlocked: annotationReadOnlyInfo.statusBlocked,
     retryClaim,

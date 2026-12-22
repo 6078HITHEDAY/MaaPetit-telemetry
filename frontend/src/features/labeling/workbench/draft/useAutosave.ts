@@ -114,11 +114,12 @@ export function useAutosave({
     // Allow re-claiming `in_review` items after tab hide/show so reviewing is never permanently
     // bricked; only `approved`, other-locked, invalid, revalidating, or intentionally-released
     // items skip claim.
+    const approvedLocked = status === 'approved' && !latestSaveRef.current.approvedEditable;
     const mayClaim =
       !lockedByOtherNow &&
       !leaseInvalid &&
       !latestSaveRef.current.needsRevalidation &&
-      status !== 'approved' &&
+      !approvedLocked &&
       !isIntentionallyReleased(itemId);
     if (!mayClaim) return;
 
@@ -151,16 +152,18 @@ export function useAutosave({
       }
       return;
     }
-    if (
-      isIntentionallyReleased(itemId) ||
-      res.item?.status === 'approved' ||
-      latestSaveRef.current.status === 'approved'
-    ) {
+    const approvedLockedAfter =
+      !latestSaveRef.current.approvedEditable &&
+      (res.item?.status === 'approved' || latestSaveRef.current.status === 'approved');
+    if (isIntentionallyReleased(itemId) || approvedLockedAfter) {
       if (res.item) patchItem(res.item);
       void api.releaseItem({ itemId, clientSessionId: sid }).catch(() => {});
       return;
     }
-    adoptLease(itemId, res.item, { version: !latestSaveRef.current.isDirty ? 'max' : null });
+    adoptLease(itemId, res.item, {
+      version: !latestSaveRef.current.isDirty ? 'max' : null,
+      allowApprovedEdit: latestSaveRef.current.approvedEditable,
+    });
   }, [
     activationEpochRef,
     adoptLease,

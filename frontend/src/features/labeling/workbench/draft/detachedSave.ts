@@ -73,7 +73,7 @@ export function useDetachedSave({
       const alreadySent = opts.onlyIfUnacked ? seq <= ackedSeqRef.current : seq <= savedSeqRef.current;
       if (alreadySent) return false;
 
-      const effectiveKeepLock = opts.keepLock && s.status !== 'approved';
+      const effectiveKeepLock = opts.keepLock && (s.status !== 'approved' || s.approvedEditable);
       const body = buildDraftBody(s, effectiveKeepLock);
       if (body === null) return false;
 
