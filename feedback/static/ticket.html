@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>反馈进度查询 · MaaPetit</title>
+<style>
+  :root { --bg:#f6f8fb; --card:#fff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --primary:#2563eb; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
+  .wrap { max-width:740px; margin:0 auto; padding:24px 16px 60px; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+  .top a { color:var(--primary); text-decoration:none; font-size:0.9rem; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:0.82rem; font-weight:600; background:#e2e8f0; color:#334155; }
+  .st-pending { background:#fef3c7; color:#92400e; }
+  .st-triaging { background:#dbeafe; color:#1e40af; }
+  .st-need_info { background:#ffedd5; color:#9a3412; }
+  .st-issue_created { background:#dcfce7; color:#166534; }
+  .st-resolved { background:#dcfce7; color:#166534; }
+  .st-duplicate { background:#f1f5f9; color:#475569; }
+  .st-ignored { background:#f1f5f9; color:#64748b; }
+  .meta { color:var(--muted); font-size:0.86rem; margin:8px 0 14px; }
+  .reply-box { background:#ecfdf5; border:1px solid #a7f3d0; border-radius:10px; padding:14px; margin:14px 0; }
+  .issue-btn { display:inline-block; margin-top:8px; background:#0f172a; color:#fff; padding:7px 14px; border-radius:8px; text-decoration:none; font-size:0.88rem; }
+  pre { white-space:pre-wrap; word-break:break-word; background:#f8fafc; padding:12px; border-radius:8px; border:1px solid var(--border); font-family:inherit; margin:6px 0 12px; }
+  .fup { border-left:3px solid var(--primary); padding:6px 12px; margin:10px 0; background:#f8fafc; border-radius:0 8px 8px 0; }
+  textarea { width:100%; padding:10px; border:1px solid var(--border); border-radius:8px; font-family:inherit; font-size:0.92rem; min-height:80px; }
+  button { margin-top:10px; background:var(--primary); color:#fff; border:none; padding:9px 16px; border-radius:8px; cursor:pointer; font-weight:600; }
+  button:disabled { opacity:0.6; }
+  .err { color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; padding:12px; border-radius:10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <strong>MaaPetit 反馈进度查询</strong>
+    <a href="/">← 提交新反馈</a>
+  </div>
+  <div id="content" class="card">加载中...</div>
+  <div id="followupCard" class="card" style="display:none;">
+    <h3 style="margin-top:0;">补充信息 / 追加附件</h3>
+    <form id="fupForm">
+      <textarea id="fupMsg" placeholder="如需补充复现细节、日志包或截图，可在此提交"></textarea>
+      <div style="margin-top:8px;">
+        <input type="file" id="fupFiles" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.zip,.log,.txt,.json,.md">
+      </div>
+      <button type="submit" id="fupBtn">提交补充</button>
+      <div id="fupHint" style="margin-top:8px;font-size:0.86rem;"></div>
+    </form>
+  </div>
+</div>
+<script>
+const parts = location.pathname.split('/').filter(Boolean);
+const tid = parts[1] || '';
+const token = new URLSearchParams(location.search).get('token') || '';
+const content = document.getElementById('content');
+const followupCard = document.getElementById('followupCard');
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function load() {
+  if (!tid || !token) {
+    content.innerHTML = '<div class="err">缺少有效的反馈编号或查询凭证，请检查完整链接。</div>';
+    return;
+  }
+  const resp = await fetch(`/api/v1/feedback/${encodeURIComponent(tid)}?token=${encodeURIComponent(token)}`);
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) {
+    content.innerHTML = `<div class="err">${esc(data.error || '查询失败')}</div>`;
+    return;
+  }
+  const t = data.ticket;
+  let html = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+      <h2 style="margin:0;font-size:1.25rem;">${esc(t.title)}</h2>
+      <span class="badge st-${esc(t.status)}">${esc(t.status_label)}</span>
+    </div>
+    <div class="meta">
+      编号：<code>${esc(t.ticket_id)}</code> · 类型：${esc(t.category_label)} · 模块：${esc(t.module_label)}
+      ${t.app_version ? ' · 版本：' + esc(t.app_version) : ''} · 提交时间：${esc(t.created_at)}
+    </div>
+  `;
+  if (t.public_reply || t.github_issue_url) {
+    html += `<div class="reply-box"><strong>维护者进展与回复：</strong>`;
+    if (t.public_reply) html += `<div style="margin-top:6px;white-space:pre-wrap;">${esc(t.public_reply)}</div>`;
+    if (t.github_issue_url) html += `<div><a class="issue-btn" href="${esc(t.github_issue_url)}" target="_blank" rel="noopener">查看关联 GitHub Issue ${t.github_issue_number ? '#' + t.github_issue_number : ''} →</a></div>`;
+    html += `</div>`;
+  }
+  html += `<h4>问题描述</h4><pre>${esc(t.description)}</pre>`;
+  if (t.repro_steps) html += `<h4>复现步骤 / 排查</h4><pre>${esc(t.repro_steps)}</pre>`;
+  if (t.self_check_summary) html += `<h4>已完成自查</h4><pre>${esc(t.self_check_summary)}</pre>`;
+  if (t.attachments && t.attachments.length) {
+    html += `<h4>已上传附件 (${t.attachments.length})</h4><ul>`;
+    t.attachments.forEach(a => {
+      html += `<li>${esc(a.filename)} (${(a.size_bytes/1024).toFixed(1)} KB)</li>`;
+    });
+    html += `</ul>`;
+  }
+  if (t.followups && t.followups.length) {
+    html += `<h4>补充记录</h4>`;
+    t.followups.forEach(f => {
+      html += `<div class="fup"><div style="font-size:0.8rem;color:#64748b;">${esc(f.created_at)}</div><div style="white-space:pre-wrap;">${esc(f.message)}</div></div>`;
+    });
+  }
+  content.innerHTML = html;
+  followupCard.style.display = 'block';
+}
+
+document.getElementById('fupForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('fupBtn');
+  const hint = document.getElementById('fupHint');
+  const fd = new FormData();
+  fd.append('message', document.getElementById('fupMsg').value);
+  for (const f of document.getElementById('fupFiles').files) fd.append('files', f, f.name);
+  btn.disabled = true;
+  hint.textContent = '提交中...';
+  try {
+    const resp = await fetch(`/api/v1/feedback/${encodeURIComponent(tid)}/followup?token=${encodeURIComponent(token)}`, { method:'POST', body: fd });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '提交失败');
+    document.getElementById('fupMsg').value = '';
+    document.getElementById('fupFiles').value = '';
+    hint.textContent = '✅ 已补充，刷新显示中...';
+    await load();
+  } catch (err) {
+    hint.textContent = '❌ ' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+load();
+</script>
+</body>
+</html>

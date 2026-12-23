@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MaaPetit 问题与建议反馈</title>
+<style>
+  :root {
+    --bg: #f6f8fb;
+    --card: #ffffff;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --accent-bg: #eff6ff;
+    --accent-border: #bfdbfe;
+    --success-bg: #ecfdf5;
+    --success-border: #a7f3d0;
+    --success-text: #065f46;
+    --err-bg: #fef2f2;
+    --err-border: #fecaca;
+    --err-text: #991b1b;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { text-align: center; margin-bottom: 18px; }
+  header h1 { margin: 0 0 6px; font-size: 1.55rem; }
+  header p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+  .banner {
+    background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 100%);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .banner strong { display: block; font-size: 0.96rem; color: #1e3a8a; }
+  .banner span { font-size: 0.85rem; color: #475569; }
+  .banner a {
+    background: var(--primary);
+    color: #fff;
+    text-decoration: none;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .banner a:hover { background: var(--primary-hover); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 600px) { .grid2 { grid-template-columns: 1fr; } }
+  .field { margin-bottom: 15px; }
+  .field label {
+    display: block;
+    font-weight: 600;
+    font-size: 0.9rem;
+    margin-bottom: 5px;
+  }
+  .req { color: #dc2626; margin-left: 2px; }
+  .hint { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+  input[type="text"], select, textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 0.94rem;
+    font-family: inherit;
+    background: #fff;
+    color: var(--text);
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  }
+  textarea { resize: vertical; min-height: 96px; }
+  .dropzone {
+    border: 2px dashed #cbd5e1;
+    border-radius: 10px;
+    padding: 18px;
+    text-align: center;
+    background: #f8fafc;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .dropzone.drag { border-color: var(--primary); background: var(--accent-bg); }
+  .file-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .file-item {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #f1f5f9; padding: 6px 10px; border-radius: 6px; font-size: 0.84rem;
+  }
+  .file-item button {
+    border: none; background: transparent; color: #dc2626; cursor: pointer; font-size: 0.84rem;
+  }
+  .hp { position: absolute; left: -9999px; opacity: 0; pointer-events: none; }
+  .btn-submit {
+    width: 100%;
+    padding: 12px 18px;
+    background: var(--primary);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-submit:hover { background: var(--primary-hover); }
+  .btn-submit:disabled { opacity: 0.6; cursor: not-allowed; }
+  .alert {
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
+    font-size: 0.92rem;
+    display: none;
+  }
+  .alert.err { display: block; background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-text); }
+  .alert.ok { display: block; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); }
+  .result-box {
+    margin-top: 10px; background: #fff; border: 1px solid var(--success-border);
+    border-radius: 8px; padding: 12px; color: var(--text);
+  }
+  .result-box code {
+    display: inline-block; background: #f1f5f9; padding: 2px 8px; border-radius: 4px; font-size: 0.9rem;
+  }
+  .copy-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .btn-sec {
+    padding: 7px 12px; border-radius: 7px; border: 1px solid var(--border);
+    background: #fff; color: var(--text); cursor: pointer; font-size: 0.85rem; text-decoration: none;
+  }
+  .btn-sec:hover { background: #f8fafc; }
+  footer { text-align: center; margin-top: 24px; color: var(--muted); font-size: 0.82rem; }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>MaaPetit 反馈收集站</h1>
+    <p>免登录直接提交 Bug / 建议，维护者 AI 助手会自动核查并整理为 GitHub Issue</p>
+  </header>
+
+  <div class="banner">
+    <div>
+      <strong>正在用 AI 助手（DeepSeek Harness / Claude Code / Codex 等）？</strong>
+      <span>不用安装任何文件，复制一句提示词让你的 Agent 现学现用，先帮你查日志排障、解决不了再一键提交</span>
+    </div>
+    <a href="/skill">复制提示词 →</a>
+  </div>
+
+  <div id="alert" class="alert"></div>
+
+  <div class="card" id="formCard">
+    <form id="fbForm">
+      <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off">
+      <div class="grid2">
+        <div class="field">
+          <label for="category">反馈类型<span class="req">*</span></label>
+          <select id="category" name="category" required>
+            <option value="bug">Bug 报错 / 识别异常</option>
+            <option value="feature">新功能建议</option>
+            <option value="ux">交互与体验优化</option>
+            <option value="question">使用疑问</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="module">涉及模块<span class="req">*</span></label>
+          <select id="module" name="module" required>
+            <option value="fishing">自动钓鱼（海岸/定点/街市）</option>
+            <option value="daily">日常领奖 / 自动寻路</option>
+            <option value="cooking">自动做菜</option>
+            <option value="resident_assist">常驻辅助</option>
+            <option value="connection">窗口连接 / 画面与 HDR</option>
+            <option value="general">通用 / 启动与更新</option>
+            <option value="workbench">内置规划工作台</option>
+            <option value="ui_client">桌面客户端界面</option>
+            <option value="linux">Linux 兼容</option>
+            <option value="other">其他</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="title">一句话标题<span class="req">*</span></label>
+        <input id="title" name="title" type="text" required minlength="3" maxlength="150"
+               placeholder="例如：v1.x 海岸巡逻遇到金边鱼影时抛竿偏短 / 建议增加某某开关">
+      </div>
+
+      <div class="grid2">
+        <div class="field">
+          <label for="app_version">MaaPetit 版本号</label>
+          <input id="app_version" name="app_version" type="text" maxlength="60" placeholder="例如：v1.2.3（可在软件左下角或设置查看）">
+        </div>
+        <div class="field">
+          <label for="display_info">画面比例 / 分辨率 / HDR</label>
+          <input id="display_info" name="display_info" type="text" maxlength="160" placeholder="例如：1920x1080 16:9 窗口，HDR 关闭">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="description">详细现象或建议内容<span class="req">*</span></label>
+        <textarea id="description" name="description" required minlength="8" rows="4"
+                  placeholder="请尽量说明：在什么场景/地点/时间段发生了什么现象、卡在哪一步，或希望实现什么效果"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="repro_steps">复现步骤 / 已尝试的排查（选填）</label>
+        <textarea id="repro_steps" name="repro_steps" rows="3"
+                  placeholder="例如：1. 打开海岸巡逻 2. 走到灯塔附近必现；已尝试管理员权限与重启无效"></textarea>
+      </div>
+
+      <div class="field">
+        <label>附件上传（强烈建议附「导出日志」zip 或报错截图）</label>
+        <div class="dropzone" id="dropzone">
+          <div>点击选择文件，或将截图 / 日志压缩包拖到这里</div>
+          <div class="hint">支持 .zip / .png / .jpg / .webp / .log / .txt（最多 6 个文件，单个 ≤26 MB，总计 ≤32 MB）</div>
+          <input type="file" id="fileInput" multiple hidden
+                 accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.zip,.log,.txt,.json,.md">
+        </div>
+        <div class="file-list" id="fileList"></div>
+      </div>
+
+      <div class="field">
+        <label for="os_info">操作系统（选填）</label>
+        <input id="os_info" name="os_info" type="text" maxlength="120" placeholder="例如：Windows 11 / Linux GNOME">
+      </div>
+
+      <button type="submit" class="btn-submit" id="submitBtn">提交反馈</button>
+    </form>
+  </div>
+
+  <footer>
+    MaaPetit 开源社区 · <a href="/skill">Agent Skill</a> · <a href="https://github.com/architect9331/MaaPetit/issues" target="_blank" rel="noopener">GitHub Issues</a>
+  </footer>
+</div>
+
+<script>
+const selectedFiles = [];
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+const fileList = document.getElementById('fileList');
+const alertBox = document.getElementById('alert');
+const form = document.getElementById('fbForm');
+const submitBtn = document.getElementById('submitBtn');
+
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function renderFiles() {
+  fileList.innerHTML = '';
+  selectedFiles.forEach((f, idx) => {
+    const div = document.createElement('div');
+    div.className = 'file-item';
+    const span = document.createElement('span');
+    span.textContent = `${f.name} (${fmtBytes(f.size)})`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '移除';
+    btn.onclick = () => { selectedFiles.splice(idx, 1); renderFiles(); };
+    div.appendChild(span);
+    div.appendChild(btn);
+    fileList.appendChild(div);
+  });
+}
+
+function addFiles(files) {
+  for (const f of files) {
+    if (selectedFiles.length >= 6) { showErr('最多只能上传 6 个附件'); break; }
+    if (f.size > 26 * 1024 * 1024) { showErr(`文件 ${f.name} 超过 26 MB 限制`); continue; }
+    selectedFiles.push(f);
+  }
+  renderFiles();
+}
+
+dropzone.onclick = () => fileInput.click();
+fileInput.onchange = (e) => { addFiles(e.target.files); fileInput.value = ''; };
+dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('drag'); };
+dropzone.ondragleave = () => dropzone.classList.remove('drag');
+dropzone.ondrop = (e) => { e.preventDefault(); dropzone.classList.remove('drag'); addFiles(e.dataTransfer.files); };
+
+function showErr(msg) {
+  alertBox.className = 'alert err';
+  alertBox.textContent = msg;
+  alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  alertBox.className = 'alert';
+  let totalSize = selectedFiles.reduce((s, f) => s + f.size, 0);
+  if (totalSize > 32 * 1024 * 1024) {
+    return showErr('附件总大小超过 32 MB 上限，请删减后重试。');
+  }
+  submitBtn.disabled = true;
+  submitBtn.textContent = '正在上传提交...';
+  try {
+    const fd = new FormData(form);
+    fd.append('source', 'web');
+    selectedFiles.forEach(f => fd.append('files', f, f.name));
+    const resp = await fetch('/api/v1/feedback', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || ('提交失败 HTTP ' + resp.status));
+    }
+    alertBox.className = 'alert ok';
+    alertBox.innerHTML = '';
+    const h = document.createElement('div');
+    h.innerHTML = '<strong>✅ 反馈已收到！</strong> 请保存下方查询链接，后续可查看处理进度或关联的 GitHub Issue：';
+    const box = document.createElement('div');
+    box.className = 'result-box';
+    const tidP = document.createElement('div');
+    tidP.innerHTML = '反馈编号：<code></code>';
+    tidP.querySelector('code').textContent = data.ticket_id;
+    const urlP = document.createElement('div');
+    urlP.style.marginTop = '6px';
+    urlP.style.wordBreak = 'break-all';
+    urlP.textContent = '进度链接：' + data.status_url;
+    const row = document.createElement('div');
+    row.className = 'copy-row';
+    const cp = document.createElement('button');
+    cp.type = 'button';
+    cp.className = 'btn-sec';
+    cp.textContent = '复制编号与链接';
+    cp.onclick = () => {
+      navigator.clipboard?.writeText(`反馈编号：${data.ticket_id}\n进度链接：${data.status_url}`);
+      cp.textContent = '已复制 ✓';
+    };
+    const open = document.createElement('a');
+    open.className = 'btn-sec';
+    open.href = data.status_url;
+    open.textContent = '查看进度页 →';
+    row.appendChild(cp);
+    row.appendChild(open);
+    box.appendChild(tidP);
+    box.appendChild(urlP);
+    box.appendChild(row);
+    alertBox.appendChild(h);
+    alertBox.appendChild(box);
+    form.reset();
+    selectedFiles.length = 0;
+    renderFiles();
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) {
+    showErr(err.message || '网络异常，请稍后重试');
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = '提交反馈';
+  }
+};
+</script>
+</body>
+</html>

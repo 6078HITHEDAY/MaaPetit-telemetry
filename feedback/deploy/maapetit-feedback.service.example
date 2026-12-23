@@ -1,0 +1,15 @@
+[Unit]
+Description=MaaPetit Feedback Collection Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/maapetit-feedback
+ExecStart=/usr/bin/python3 -u /opt/maapetit-feedback/server.py /etc/maapetit-feedback/config.json
+Restart=always
+RestartSec=3
+MemoryMax=256M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

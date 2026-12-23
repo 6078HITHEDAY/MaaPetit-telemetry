@@ -23,6 +23,9 @@ backend/.venv/
 venv/
 .pytest_cache/
 backend/*.db
+feedback/*.db
+feedback/*.db-shm
+feedback/*.db-wal
 
 # Frontend build output & dependencies
 frontend/node_modules/

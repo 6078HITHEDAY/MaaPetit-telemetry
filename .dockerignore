@@ -1,5 +1,6 @@
 .git
 .github
+feedback
 **/__pycache__
 **/.venv
 **/node_modules

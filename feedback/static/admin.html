@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MaaPetit 反馈管理后台</title>
+<style>
+  :root { --bg:#f8fafc; --card:#fff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --primary:#2563eb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  .bar { background:#0f172a; color:#fff; padding:12px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  .bar strong { font-size:1.05rem; }
+  .wrap { max-width:1280px; margin:0 auto; padding:18px; }
+  .filters { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; align-items:center; }
+  input, select, textarea { padding:7px 10px; border:1px solid var(--border); border-radius:7px; font-family:inherit; font-size:0.9rem; }
+  button { padding:7px 13px; border:none; border-radius:7px; background:var(--primary); color:#fff; cursor:pointer; font-size:0.88rem; }
+  button.sec { background:#e2e8f0; color:#0f172a; }
+  button.danger { background:#dc2626; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+  .stat { background:#fff; border:1px solid var(--border); border-radius:10px; padding:10px 14px; font-size:0.86rem; }
+  .stat b { font-size:1.15rem; margin-left:6px; }
+  .layout { display:grid; grid-template-columns: 1fr 480px; gap:16px; align-items:start; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--border); border-radius:10px; overflow:hidden; font-size:0.88rem; }
+  th, td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; }
+  th { background:#f1f5f9; font-weight:600; }
+  tr.row { cursor:pointer; }
+  tr.row:hover { background:#f8fafc; }
+  tr.row.active { background:#eff6ff; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:600; background:#e2e8f0; }
+  .st-pending { background:#fef3c7; color:#92400e; }
+  .st-triaging { background:#dbeafe; color:#1e40af; }
+  .st-need_info { background:#ffedd5; color:#9a3412; }
+  .st-issue_created, .st-resolved { background:#dcfce7; color:#166534; }
+  .panel { background:#fff; border:1px solid var(--border); border-radius:10px; padding:16px; position:sticky; top:14px; max-height:calc(100vh - 28px); overflow-y:auto; }
+  .panel pre { white-space:pre-wrap; word-break:break-word; background:#f8fafc; padding:10px; border-radius:7px; border:1px solid var(--border); font-size:0.84rem; max-height:240px; overflow:auto; }
+  .att-grid { display:flex; flex-direction:column; gap:8px; margin:8px 0; }
+  .att-img { max-width:100%; max-height:260px; border-radius:6px; border:1px solid var(--border); }
+  .login-box { max-width:420px; margin:80px auto; background:#fff; border:1px solid var(--border); border-radius:12px; padding:24px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <strong>MaaPetit 反馈管理后台</strong>
+  <div>
+    <button class="sec" onclick="location.href='/'">前台表单</button>
+    <button class="sec" id="logoutBtn" style="display:none;" onclick="logout()">退出登录</button>
+  </div>
+</div>
+
+<div id="loginView" class="login-box" style="display:none;">
+  <h3 style="margin-top:0;">管理员 Token 登录</h3>
+  <p style="font-size:0.86rem;color:#64748b;">Token 仅保存在当前浏览器 localStorage，用于调用管理 API。</p>
+  <input id="tokInput" type="password" style="width:100%;margin-bottom:12px;" placeholder="输入 admin_token">
+  <button style="width:100%;" onclick="doLogin()">进入后台</button>
+  <div id="loginErr" style="color:#dc2626;margin-top:8px;font-size:0.86rem;"></div>
+</div>
+
+<div id="mainView" class="wrap" style="display:none;">
+  <div class="stats" id="stats"></div>
+  <div class="filters">
+    <select id="fStatus" onchange="refresh()">
+      <option value="all">全部状态</option>
+      <option value="pending" selected>待处理</option>
+      <option value="triaging">排查中</option>
+      <option value="need_info">需补充信息</option>
+      <option value="issue_created">已转 Issue</option>
+      <option value="duplicate">重复已合并</option>
+      <option value="resolved">已解决</option>
+      <option value="ignored">已忽略</option>
+    </select>
+    <select id="fCat" onchange="refresh()">
+      <option value="all">全部类型</option>
+      <option value="bug">Bug</option>
+      <option value="feature">功能建议</option>
+      <option value="ux">体验优化</option>
+      <option value="question">使用咨询</option>
+    </select>
+    <select id="fSrc" onchange="refresh()">
+      <option value="all">全部来源</option>
+      <option value="user-agent-skill">Agent Skill</option>
+      <option value="web">网页表单</option>
+      <option value="api">API</option>
+    </select>
+    <input id="fQ" placeholder="搜索编号/标题/内容/联系" onkeydown="if(event.key==='Enter')refresh()">
+    <button onclick="refresh()">刷新</button>
+  </div>
+
+  <div class="layout">
+    <div>
+      <table>
+        <thead><tr><th>编号 / 时间</th><th>标题 / 模块</th><th>来源</th><th>附件</th><th>状态</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="panel" id="detail">点击左侧一条反馈查看详情</div>
+  </div>
+</div>
+
+<script>
+let token = localStorage.getItem('maapetit_fb_admin_token') || '';
+let activeTid = null;
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'Authorization': 'Bearer ' + token }, opts.headers || {});
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  if (resp.status === 401) { logout(); throw new Error('Token 无效或已失效'); }
+  return resp;
+}
+
+async function doLogin() {
+  token = document.getElementById('tokInput').value.trim();
+  document.getElementById('loginErr').textContent = '';
+  try {
+    const r = await api('/api/v1/admin/stats');
+    const d = await r.json();
+    if (!d.ok) throw new Error('验证失败');
+    localStorage.setItem('maapetit_fb_admin_token', token);
+    showMain();
+  } catch (e) {
+    document.getElementById('loginErr').textContent = e.message;
+  }
+}
+
+function logout() {
+  token = '';
+  localStorage.removeItem('maapetit_fb_admin_token');
+  document.getElementById('mainView').style.display = 'none';
+  document.getElementById('logoutBtn').style.display = 'none';
+  document.getElementById('loginView').style.display = 'block';
+}
+
+function showMain() {
+  document.getElementById('loginView').style.display = 'none';
+  document.getElementById('mainView').style.display = 'block';
+  document.getElementById('logoutBtn').style.display = 'inline-block';
+  refresh();
+}
+
+async function refresh() {
+  const sr = await (await api('/api/v1/admin/stats')).json();
+  if (sr.ok) {
+    const s = sr.stats;
+    document.getElementById('stats').innerHTML = `
+      <div class="stat">总计<b>${s.total}</b></div>
+      <div class="stat">待处理<b>${s.by_status.pending || 0}</b></div>
+      <div class="stat">已转 Issue<b>${s.by_status.issue_created || 0}</b></div>
+      <div class="stat">Agent Skill 提交<b>${s.by_source['user-agent-skill'] || 0}</b></div>
+      <div class="stat">附件占用<b>${(s.attachments_bytes/(1024*1024)).toFixed(2)} MB</b></div>
+    `;
+  }
+  const params = new URLSearchParams({
+    status: document.getElementById('fStatus').value,
+    category: document.getElementById('fCat').value,
+    source: document.getElementById('fSrc').value,
+    q: document.getElementById('fQ').value.trim(),
+    limit: '100',
+  });
+  const lr = await (await api('/api/v1/admin/feedbacks?' + params)).json();
+  const tbody = document.getElementById('tbody');
+  tbody.innerHTML = '';
+  if (!lr.items || !lr.items.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:24px;">暂无匹配的反馈</td></tr>';
+    return;
+  }
+  lr.items.forEach(item => {
+    const tr = document.createElement('tr');
+    tr.className = 'row' + (item.ticket_id === activeTid ? ' active' : '');
+    tr.onclick = () => loadDetail(item.ticket_id);
+    tr.innerHTML = `
+      <td><code>${esc(item.ticket_id)}</code><div style="font-size:0.76rem;color:#64748b;">${esc(item.created_at.slice(0,16).replace('T',' '))}</div></td>
+      <td><b>${esc(item.title)}</b><div style="font-size:0.78rem;color:#64748b;">${esc(item.category_label)} · ${esc(item.module_label)} ${item.app_version ? '· ' + esc(item.app_version) : ''}</div></td>
+      <td>${esc(item.source)}</td>
+      <td>${item.attachment_count}</td>
+      <td><span class="badge st-${esc(item.status)}">${esc(item.status_label)}</span></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+async function loadDetail(tid) {
+  activeTid = tid;
+  const panel = document.getElementById('detail');
+  panel.textContent = '加载详情...';
+  const r = await (await api('/api/v1/admin/feedbacks/' + encodeURIComponent(tid))).json();
+  if (!r.ok) { panel.textContent = '加载失败'; return; }
+  const t = r.ticket;
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <code style="font-size:0.95rem;">${esc(t.ticket_id)}</code>
+      <button class="danger" onclick="delTicket('${esc(t.ticket_id)}')">删除</button>
+    </div>
+    <h3 style="margin:8px 0 4px;">${esc(t.title)}</h3>
+    <div style="font-size:0.82rem;color:#64748b;margin-bottom:10px;">
+      ${esc(t.category_label)} · ${esc(t.module_label)} · 来源：${esc(t.source)}<br>
+      版本：${esc(t.app_version || '-')} · 系统：${esc(t.os_info || '-')}<br>
+      显示：${esc(t.display_info || '-')} · 联系：${esc(t.contact || '-')}
+    </div>
+    <b>详细描述</b><pre>${esc(t.description)}</pre>
+    ${t.repro_steps ? '<b>复现步骤</b><pre>' + esc(t.repro_steps) + '</pre>' : ''}
+    ${t.self_check_summary ? '<b>已完成自查</b><pre>' + esc(t.self_check_summary) + '</pre>' : ''}
+    ${t.log_excerpt ? '<b>日志摘要</b><pre>' + esc(t.log_excerpt) + '</pre>' : ''}
+    <div id="attBox"></div>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:14px 0;">
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <label style="font-size:0.84rem;font-weight:600;">处理状态</label>
+      <select id="eStatus">
+        ${['pending','triaging','need_info','issue_created','duplicate','resolved','ignored'].map(s => `<option value="${s}" ${t.status===s?'selected':''}>${s}</option>`).join('')}
+      </select>
+      <label style="font-size:0.84rem;font-weight:600;">GitHub Issue URL</label>
+      <input id="eIssue" value="${esc(t.github_issue_url)}" placeholder="https://github.com/architect9331/MaaPetit/issues/...">
+      <label style="font-size:0.84rem;font-weight:600;">公开回复（玩家在进度页可见）</label>
+      <textarea id="eReply" rows="2">${esc(t.public_reply)}</textarea>
+      <label style="font-size:0.84rem;font-weight:600;">内部备注（仅维护者/Agent可见）</label>
+      <textarea id="eNote" rows="2">${esc(t.maintainer_note)}</textarea>
+      <button onclick="saveTicket('${esc(t.ticket_id)}')">保存更新</button>
+      <div id="saveMsg" style="font-size:0.82rem;color:#166534;"></div>
+    </div>
+  `;
+  renderAttachments(t.attachments || []);
+}
+
+async function renderAttachments(atts) {
+  const box = document.getElementById('attBox');
+  if (!atts.length) return;
+  box.innerHTML = '<b>附件 (' + atts.length + ')</b><div class="att-grid" id="attGrid"></div>';
+  const grid = document.getElementById('attGrid');
+  for (const a of atts) {
+    const item = document.createElement('div');
+    const btn = document.createElement('button');
+    btn.className = 'sec';
+    btn.textContent = `⬇ ${a.filename} (${(a.size_bytes/1024).toFixed(1)} KB)`;
+    btn.onclick = async () => {
+      const resp = await api('/api/v1/admin/attachments/' + a.id);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = a.filename; link.click();
+    };
+    item.appendChild(btn);
+    if ((a.content_type || '').startsWith('image/')) {
+      const resp = await api('/api/v1/admin/attachments/' + a.id);
+      const blob = await resp.blob();
+      const img = document.createElement('img');
+      img.className = 'att-img';
+      img.src = URL.createObjectURL(blob);
+      img.style.display = 'block';
+      img.style.marginTop = '6px';
+      item.appendChild(img);
+    }
+    grid.appendChild(item);
+  }
+}
+
+async function saveTicket(tid) {
+  const body = {
+    status: document.getElementById('eStatus').value,
+    github_issue_url: document.getElementById('eIssue').value.trim(),
+    public_reply: document.getElementById('eReply').value.trim(),
+    maintainer_note: document.getElementById('eNote').value.trim(),
+  };
+  const r = await (await api('/api/v1/admin/feedbacks/' + encodeURIComponent(tid), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })).json();
+  document.getElementById('saveMsg').textContent = r.ok ? '已保存 ✓' : ('失败：' + r.error);
+  if (r.ok) refresh();
+}
+
+async function delTicket(tid) {
+  if (!confirm('确认永久删除反馈 ' + tid + ' 及其所有附件？')) return;
+  await api('/api/v1/admin/feedbacks/' + encodeURIComponent(tid), { method: 'DELETE' });
+  activeTid = null;
+  document.getElementById('detail').textContent = '已删除';
+  refresh();
+}
+
+if (token) showMain(); else logout();
+</script>
+</body>
+</html>

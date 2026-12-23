@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MaaPetit Agent 现学现用反馈指引</title>
+<style>
+  :root { --bg:#f6f8fb; --card:#fff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --primary:#2563eb; --primary-hover:#1d4ed8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.65; }
+  .wrap { max-width:760px; margin:0 auto; padding:24px 16px 60px; }
+  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+  .top a { color:var(--primary); text-decoration:none; font-size:0.92rem; }
+  .hero { background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 100%); color:#fff; border-radius:14px; padding:24px; margin-bottom:18px; }
+  .hero h1 { margin:0 0 8px; font-size:1.5rem; }
+  .hero p { margin:0; opacity:0.93; font-size:0.95rem; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(15,23,42,0.04); }
+  h2 { margin:0 0 8px; font-size:1.12rem; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .tag { font-size:0.75rem; background:#dbeafe; color:#1e40af; padding:2px 8px; border-radius:999px; font-weight:600; }
+  .desc { margin:0 0 12px; color:var(--muted); font-size:0.9rem; }
+  .prompt-box { background:#0f172a; color:#f1f5f9; padding:14px 16px; border-radius:10px; font-size:0.92rem; white-space:pre-wrap; word-break:break-word; line-height:1.6; }
+  .actions { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; align-items:center; }
+  .btn { background:var(--primary); color:#fff; border:none; padding:9px 16px; border-radius:8px; font-size:0.9rem; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn:hover { background:var(--primary-hover); }
+  .btn.sec { background:#f1f5f9; color:var(--text); border:1px solid var(--border); }
+  .btn.sec:hover { background:#e2e8f0; }
+  code { background:#f1f5f9; padding:2px 6px; border-radius:4px; font-size:0.88rem; }
+  ul { padding-left:20px; margin:8px 0 0; }
+  li { margin-bottom:6px; font-size:0.92rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <strong>MaaPetit · Agent 现学现用反馈</strong>
+    <a href="/">← 返回网页填表</a>
+  </div>
+
+  <div class="hero">
+    <h1>不用安装，一句提示词现学现用</h1>
+    <p>零侵入、不写入任何全局目录。支持 DeepSeek Harness / Claude Code / Codex 等任意常见 AI Agent——遇到问题时直接把提示词发给 Agent，它会在线读取最新指引、结合官方文档与你的本地日志先帮你排查，解决不了再自动整理脱敏报告经你确认后一键提交。</p>
+  </div>
+
+  <div class="card">
+    <h2>复制这句话发给你的 Agent <span class="tag">零安装 · 实时最新</span></h2>
+    <p class="desc">把末尾方括号换成你遇到的问题或建议，直接发给 Agent 即可：</p>
+    <div class="prompt-box" id="directPrompt">请先阅读 https://feedback.maapetit.com/skill/SKILL.md ，按里面的流程帮我排查并反馈 MaaPetit 问题（能当场解决就不提交）：[这里写你遇到的问题或建议]</div>
+    <div class="actions">
+      <button class="btn" onclick="copyText('directPrompt', this)">复制提示词</button>
+      <a class="btn sec" href="/skill/SKILL.md" target="_blank" rel="noopener">查看 SKILL.md 原文</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>怎么保证安全与隐私？</h2>
+    <ul>
+      <li><b>零目录侵入</b>：纯文本在线指引（<code>/skill/SKILL.md</code>），不要求下载安装包，也不改动你的任何全局配置目录。</li>
+      <li><b>先看草稿再发送</b>：提交前 Agent 必须向你完整展示整理好的草稿和附件清单，<b>只有你明确同意后才会调用提交接口</b>。</li>
+      <li><b>自动脱敏</b>：严禁上传 CDK、Token、Cookie、密码等敏感凭证，仅向 <code>https://feedback.maapetit.com</code> 提交你确认的反馈内容。</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+function copyText(id, btn) {
+  const txt = document.getElementById(id).textContent.trim();
+  const done = () => {
+    const old = btn.textContent;
+    btn.textContent = '已复制 ✓ 粘贴发给你的 Agent 即可';
+    setTimeout(() => { btn.textContent = old; }, 2200);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+  } else {
+    fallbackCopy(txt, done);
+  }
+}
+function fallbackCopy(txt, cb) {
+  const ta = document.createElement('textarea');
+  ta.value = txt;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch (e) {}
+  document.body.removeChild(ta);
+  cb();
+}
+</script>
+</body>
+</html>

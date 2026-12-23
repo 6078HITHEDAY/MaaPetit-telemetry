@@ -9,7 +9,7 @@
 
 面向 [MaaPetit](https://github.com/architect9331/MaaPetit) 开发者的全栈遥测与视觉数据平台：聚合线上遥测指标与运行诊断信息，提供视觉采样清洗、多人协同打标能力，并通过远程 MCP 服务让 AI Agent 参与数据整理与预标注。
 
-当前仓库为 v3 重构版本，后端、前端与数据库迁移已统一到 `backend/` 与 `frontend/`。
+当前仓库为 v3 重构版本，遥测主站后端、前端与数据库迁移统一到 `backend/` 与 `frontend/`；面向玩家与 AI Agent 的独立免登录反馈收集站（`https://feedback.maapetit.com/`）源码位于 `feedback/`。
 
 ## 功能概览
 
@@ -77,6 +77,13 @@
 │       ├── features/            # 业务页面（auth / telemetry / diagnostics / curation / labeling / mcp / admin）
 │       ├── hooks/
 │       └── styles/              # 设计令牌与主题
+├── feedback/                    # 独立免登录反馈收集站（feedback.maapetit.com，纯 Python 标准库 + SQLite）
+│   ├── server.py                # HTTP 服务、SQLite 存储、限流与管理 API
+│   ├── build_skill_zip.py       # 打包用户侧 Agent Skill 压缩包
+│   ├── static/                  # 前台表单、进度查询、Skill 引导与独立管理页
+│   ├── skill/                   # 用户侧现学现用 SKILL.md 与零依赖提交脚本
+│   ├── deploy/                  # systemd 与 nginx 部署模板
+│   └── tests/                   # unittest 单元测试
 ├── docker-compose.yml
 ├── DESIGN.md                    # 前端设计规范
 └── LICENSE                      # AGPL-3.0
@@ -247,6 +254,10 @@ uv run --python 3.12 pytest -v
 # 前端类型检查与生产构建
 cd ../frontend
 pnpm run build
+
+# 独立反馈收集站测试（零第三方依赖）
+cd ..
+python3 -m unittest discover -s feedback/tests -v
 ```
 
 针对真实 PostgreSQL 16（行锁 `FOR UPDATE` / `SKIP LOCKED` 等并发场景），设置 `TEST_DATABASE_URL` 运行测试：
@@ -257,7 +268,11 @@ TEST_DATABASE_URL='postgresql+asyncpg://maapetit:<password>@127.0.0.1:5432/maape
   uv run --python 3.12 pytest -v
 ```
 
-CI（`.github/workflows/ci.yml`）包含三个任务：SQLite 下的迁移 SQL 校验、在线 `upgrade / downgrade / upgrade` 与测试（含 Python 语法检查），PostgreSQL 16 下的 `upgrade / downgrade / upgrade` 与测试，以及前端类型检查与构建。
+CI（`.github/workflows/ci.yml`）包含四个任务：SQLite 下的迁移 SQL 校验、在线 `upgrade / downgrade / upgrade` 与测试（含 Python 语法检查），PostgreSQL 16 下的 `upgrade / downgrade / upgrade` 与测试，独立反馈收集站语法与单元测试，以及前端类型检查与构建。
+
+## 独立反馈收集站（`feedback/`）
+
+面向玩家的反馈收集站（线上：`https://feedback.maapetit.com/`）以零依赖 Python 3 标准库 + SQLite 运行，与遥测主站的反馈分诊看板通过 `feedback` 配置项（`base_url` + `admin_token` 或同机 `config_path`）桥接。详细启动、API 列表与部署模板见 [feedback/README.md](feedback/README.md)。
 
 ## 运维脚本
 
